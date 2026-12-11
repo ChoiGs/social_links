@@ -1,0 +1,55 @@
+# social_links
+
+매일 국내 경제·부동산 이슈 1건과 미국 주식 이슈 1건을 Claude로 골라 요약해 Notion DB에 쌓고, 운영자가 승인한 대본을 60초 이내 9:16 숏폼 영상으로 렌더링해 YouTube Shorts, Instagram Reels, TikTok에 동시 발행하는 자동화 파이프라인.
+
+## 문서
+
+- 요구사항: @docs/SPEC.md
+- 진행 상황: @docs/TODO.md
+
+## 기술 스택
+
+2026-12-11 확정. 선택 이유는 docs/SPEC.md "6. 기술 스택"에 있다.
+
+- 언어·실행: Python 3.14 (uv로 관리), Mac에서 예약 실행
+- 뉴스 후보 수집: 네이버 뉴스 검색 API (네이버 클라우드 플랫폼의 NAVER API HUB, 최근 24시간 기사)
+- 이슈 선정·팩트 확인·대본 생성: Claude API (Claude Opus 5.5) + 웹 검색·페이지 읽기 도구
+- 데이터·상태 관리: Notion API (승인 여부는 5~10분마다 조회)
+- 음성: ElevenLabs (한국어 음성 샘플 비교 후 최종 확인)
+- 영상: 로컬 FFmpeg, 자막은 ASS, 배경은 주제별로 준비한 이미지
+- 업로드: 통합 업로드 API (Ayrshare 또는 Blotato, 선택 예정)
+
+각 단계는 명령줄에서 따로 실행할 수 있는 스크립트로 만든다. 나중에 GitHub Actions 같은 클라우드 예약 실행으로 옮기기 쉽게 하기 위해서다.
+
+## 명령어
+
+- 준비: `brew install uv` (Python 3.14는 uv가 알아서 받는다)
+- 설치: `uv sync`
+- 실행: `uv run social-links collect` (1~2단계), `uv run social-links poll` (3~4단계)
+- 뉴스 후보만 모아 보기: `uv run social-links news` (결과는 `output/news/`에 저장)
+- 테스트: `uv run pytest`
+- 포맷·린트: `uv run ruff format`, `uv run ruff check`
+
+## 작업 방식
+
+- docs/TODO.md의 순서대로 한 단계씩 진행한다.
+- 한 단계를 마치면 docs/TODO.md에서 해당 항목을 `[x]`로 바꾼다.
+- 요구사항이 모호하거나 docs/SPEC.md와 다르게 구현해야 하면 진행하기 전에 먼저 묻는다.
+- 요구사항이 바뀌면 docs/SPEC.md도 함께 고친다.
+- 답변과 문서는 한국어로 작성한다.
+
+## 주의 사항
+
+- SNS 게시나 Notion의 `제작승인` 변경처럼 실제로 발행되거나 다음 단계를 트리거하는 동작은 테스트 중이라도 실행 전에 확인을 받는다.
+- 운영자가 `제작승인`하지 않은 항목은 렌더링하거나 발행하지 않는다. 운영자 검수를 건너뛰는 경로를 만들지 않는다.
+- API 키 같은 비밀 값은 코드에 넣지 않고 환경 변수(`.env`)로 관리하며, `.env`는 커밋하지 않는다.
+- Notion 속성 이름, `진행상태` 값과 전환 규칙은 docs/SPEC.md를 그대로 따른다.
+
+## 코딩 규칙
+
+- 의존성은 uv로 관리한다(`uv add`, 개발용은 `uv add --dev`). `pip`로 직접 설치하지 않는다.
+- 코드는 `src/social_links/` 아래에 둔다. 새 명령은 `cli.py`에 하위 명령으로 추가한다.
+- 설정과 비밀 값은 `config.py`의 `Settings`로 읽는다. 환경 변수를 추가하면 `.env.example`에도 적는다.
+- 음성·이미지·영상 같은 생성물은 `output/`에 두고 커밋하지 않는다.
+- 작업을 마치기 전에 `uv run ruff format`, `uv run ruff check`, `uv run pytest`를 통과시킨다.
+- 타입 힌트를 붙이고, 주석과 docstring은 한국어로 쓴다.

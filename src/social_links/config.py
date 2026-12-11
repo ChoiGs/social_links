@@ -1,0 +1,58 @@
+"""파이프라인 설정. 환경 변수와 프로젝트 루트의 `.env` 파일에서 읽는다."""
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Self
+from zoneinfo import ZoneInfo
+
+from pydantic import Field, SecretStr, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# 예약 실행처럼 다른 폴더에서 실행해도 같은 .env를 읽도록, 이 파일 위치로 프로젝트 루트를 찾는다.
+# (src/social_links/config.py → 두 단계 위가 프로젝트 루트)
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+# 음성·이미지·영상과 단계별 중간 결과를 저장하는 폴더. 커밋하지 않는다.
+OUTPUT_DIR = PROJECT_ROOT / "output"
+
+# 수집 기간과 파일 이름의 시각은 한국 시각으로 쓴다.
+KST = ZoneInfo("Asia/Seoul")
+
+
+class Settings(BaseSettings):
+    """환경 변수 이름은 필드 이름을 대문자로 쓴 것이다 (예: DOMESTIC_VIDEO_COUNT)."""
+
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        # .env.example을 복사한 뒤 `NAVER_CLIENT_ID=`처럼 비워 둔 값은 없는 것으로 본다.
+        env_ignore_empty=True,
+        extra="ignore",
+    )
+
+    # 하루 편성 (docs/SPEC.md "4.1 편성"). 0이면 그 편성은 만들지 않는다.
+    domestic_video_count: int = Field(
+        default=1, ge=0, description="하루에 만들 국내 경제·부동산 영상 수"
+    )
+    us_stock_video_count: int = Field(default=1, ge=0, description="하루에 만들 미국 주식 영상 수")
+    news_lookback_hours: int = Field(
+        default=24, ge=1, le=168, description="뉴스 후보를 모을 기간 (실행 시각 기준 최근 N시간)"
+    )
+    naver_client_id: str | None = Field(default=None, description="네이버 검색 API Client ID")
+    naver_client_secret: SecretStr | None = Field(
+        default=None, description="네이버 검색 API Client Secret"
+    )
+
+    @model_validator(mode="after")
+    def _at_least_one_video(self) -> Self:
+        if self.domestic_video_count + self.us_stock_video_count == 0:
+            raise ValueError(
+                "DOMESTIC_VIDEO_COUNT와 US_STOCK_VIDEO_COUNT가 모두 0입니다. 하루 1편 이상이어야 합니다."
+            )
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """설정을 한 번만 읽어 재사용한다."""
+    return Settings()

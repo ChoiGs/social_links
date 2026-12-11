@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+
+# 비밀 값: .env.example만 커밋한다
+.env
+
+# 파이프라인 생성물 (음성, 이미지, 영상)
+output/
+
+# macOS
+.DS_Store
