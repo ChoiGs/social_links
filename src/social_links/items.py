@@ -23,8 +23,12 @@ from social_links.notion import (
 )
 from social_links.script import SECTION_NAMES, ScriptResult, narration_length, script_json
 
-# 파이프라인이 새 항목에 넣는 진행상태 (docs/SPEC.md "진행상태")
+# 진행상태 (docs/SPEC.md "진행상태"). `제작승인`과 `반려`는 운영자만 고른다.
 STATUS_REVIEW = "검수대기"
+STATUS_APPROVED = "제작승인"
+STATUS_RENDERING = "렌더링중"
+STATUS_UPLOADING = "업로드중"
+STATUS_ERROR = "오류"
 # 이슈 선정에서 피할 최근 주제의 기간 (docs/SPEC.md 4.1 수집 방법 2)
 RECENT_DAYS = 7
 

@@ -36,7 +36,9 @@ from social_links.items import ShortsItem, save_item
 from social_links.news.candidates import CandidateBatch, NewsCandidate
 from social_links.news.keywords import CATEGORY_KEYWORDS
 from social_links.news.naver import NaverNewsClient
-from social_links.notion import NotionClient
+from social_links.notion import NotionClient, NotionPage
+from social_links.schedule import ScheduleStatus
+from social_links.video import VideoError
 
 
 def test_help_lists_commands(capsys: pytest.CaptureFixture[str]) -> None:
@@ -65,6 +67,8 @@ def use_settings(monkeypatch: pytest.MonkeyPatch, **env: str) -> None:
         "ANTHROPIC_API_KEY",
         "NOTION_TOKEN",
         "NOTION_DATA_SOURCE_ID",
+        "ELEVENLABS_API_KEY",
+        "ELEVENLABS_VOICE_ID",
     )
     for name in names:
         monkeypatch.delenv(name, raising=False)
@@ -343,6 +347,18 @@ def test_schedule_rejects_bad_time(capsys: pytest.CaptureFixture[str]) -> None:
     assert "HH:MM" in capsys.readouterr().err
 
 
+def test_schedule_registers_poll_interval(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    agents: list[dict] = []
+    monkeypatch.setattr(cli.schedule, "install", lambda agent, path: agents.append(agent))
+    monkeypatch.setattr(cli.schedule, "status", lambda path: ScheduleStatus(False, False, "", None))
+
+    assert main(["schedule", "--poll", "10"]) == 0
+    assert (agents[0]["StartInterval"], agents[0]["ProgramArguments"][-1]) == (600, "poll")
+    assert "poll: 등록 안 됨" in capsys.readouterr().out
+
+
 def test_collect_keeps_item_when_notion_registration_fails(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
@@ -402,3 +418,37 @@ def test_register_refuses_item_without_script(
     assert main(["register", str(path)]) == 1
     assert "등록할 수 없는 항목" in capsys.readouterr().out
     assert requests == []
+
+
+def test_poll_needs_voice_key_before_touching_notion(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    use_settings(monkeypatch, NOTION_TOKEN="notion-secret")
+    requests = fake_notion(monkeypatch)
+
+    assert main(["poll"]) == 1
+    assert "ELEVENLABS_API_KEY" in capsys.readouterr().err
+    assert requests == []
+
+
+def test_poll_continues_after_failed_item(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    use_settings(monkeypatch, NOTION_TOKEN="notion-secret", ELEVENLABS_API_KEY="voice-secret")
+    pages = [
+        NotionPage(id=name, url="", title=name, created_at=NOW) for name in ("실패", "취소", "성공")
+    ]
+    monkeypatch.setattr(NotionClient, "pages_with_status", lambda self, status: pages)
+
+    def fake_produce(notion: NotionClient, page_id: str, make_video: object) -> Path | None:
+        if page_id == "실패":
+            raise VideoError("배경 이미지가 없습니다.")
+        return None if page_id == "취소" else Path("a.mp4")
+
+    monkeypatch.setattr(cli, "produce", fake_produce)
+
+    assert main(["poll"]) == 1
+    output = capsys.readouterr()
+    assert output.err == "[poll] 실패: 실패: 배경 이미지가 없습니다.\n"
+    assert "취소: 승인이 취소됐습니다" in output.out
+    assert "성공: 영상을 만들었습니다: a.mp4" in output.out

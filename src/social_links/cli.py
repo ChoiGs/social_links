@@ -2,20 +2,24 @@
 
 - collect: 1~2단계. 이슈를 골라 팩트를 확인하고 대본을 만들어 Notion에 `검수대기`로 등록한다.
   매일 아침 1회.
-- poll: 3~4단계. `제작승인` 항목을 찾아 렌더링하고 3개 플랫폼에 올린다. 5~10분마다.
+- poll: 3단계. `제작승인` 항목을 찾아 영상을 만든다. 5~10분마다. (4단계 업로드는 아직 없다)
 - news: 1단계 중 뉴스 후보 수집만 따로 실행해 결과를 확인한다.
 - issues: 1단계 중 뉴스 후보 수집과 이슈 선정까지 실행해 결과를 확인한다.
 - register: 저장된 항목(output/items/)을 Notion에 등록한다. Notion 등록만 실패했을 때 쓴다.
-- schedule: collect를 매일 정해진 시각에 실행하도록 Mac(launchd)에 등록하거나 해제한다.
+- schedule: collect와 poll을 정해진 때에 실행하도록 Mac(launchd)에 등록하거나 해제한다.
 """
 
 import argparse
 import sys
+import traceback
 from collections.abc import Sequence
 from datetime import datetime
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 import anthropic
+import httpx
 
 from social_links import factcheck, schedule, script
 from social_links.claude import MODEL, TokenUsage, make_client
@@ -32,12 +36,15 @@ from social_links.issues.selection import (
     save_selection,
     select_issues,
 )
-from social_links.items import ShortsItem, recent_topics, register, save_item
+from social_links.items import STATUS_APPROVED, ShortsItem, recent_topics, register, save_item
 from social_links.news.candidates import CandidateBatch, collect_candidates, save_batch, summarize
 from social_links.news.keywords import CATEGORY_KEYWORDS
 from social_links.news.naver import NaverApiError, NaverNewsClient
 from social_links.notion import NotionClient, NotionError
+from social_links.poll import make_video, produce
 from social_links.script import ScriptError, write_script
+from social_links.speech import SpeechError, speak
+from social_links.video import VideoError
 
 NOTION_SETUP = (
     "Notion 토큰이 없습니다. DB가 있는 워크스페이스의 https://app.notion.com/developers/connections "
@@ -262,8 +269,46 @@ def _claude_failure(exc: anthropic.AnthropicError) -> str:
 
 
 def run_poll(args: argparse.Namespace) -> int:
-    print("[poll] 아직 구현 전입니다 (docs/TODO.md 2~3주차).", file=sys.stderr)
-    return 1
+    settings = get_settings()
+    if settings.notion_token is None:
+        print(f"[poll] {NOTION_SETUP}", file=sys.stderr)
+        return 1
+    if settings.elevenlabs_api_key is None:
+        print(
+            "[poll] ElevenLabs API 키가 없습니다. 키를 만들어(Text to Speech 권한) .env의 "
+            "ELEVENLABS_API_KEY에 넣어 주세요.",
+            file=sys.stderr,
+        )
+        return 1
+    failed = 0
+    with (
+        NotionClient(
+            settings.notion_token.get_secret_value(), settings.notion_data_source_id
+        ) as notion,
+        httpx.Client(timeout=120) as http,
+    ):
+        key, voice_id = settings.elevenlabs_api_key.get_secret_value(), settings.elevenlabs_voice_id
+        make = partial(make_video, speak=partial(speak, http, key, voice_id), voice_id=voice_id)
+        try:
+            pages = notion.pages_with_status(STATUS_APPROVED)
+        except NotionError as exc:
+            print(f"[poll] {exc}", file=sys.stderr)
+            return 1
+        print(f"[poll] {datetime.now(KST):%Y-%m-%d %H:%M} 제작승인 {len(pages)}건")
+        for page in pages:
+            try:
+                video = produce(notion, page.id, make)
+            except Exception as exc:  # 한 항목이 실패해도 나머지를 만든다
+                if not isinstance(exc, SpeechError | VideoError | ScriptError):
+                    traceback.print_exc()
+                print(f"[poll] 실패: {page.title}: {exc}", file=sys.stderr)
+                failed += 1
+                continue
+            result = (
+                f"영상을 만들었습니다: {_display_path(video)}" if video else "승인이 취소됐습니다"
+            )
+            print(f"[poll] {page.title}: {result}")
+    return 1 if failed else 0
 
 
 def run_news(args: argparse.Namespace) -> int:
@@ -362,48 +407,56 @@ def run_register(args: argparse.Namespace) -> int:
 
 
 def run_schedule(args: argparse.Namespace) -> int:
-    path = schedule.agent_path()
     try:
         if args.off:
-            removed = schedule.uninstall(path=path)
+            removed = [
+                command
+                for command in schedule.COMMANDS
+                if schedule.uninstall(path=schedule.agent_path(command))
+            ]
             print(
-                "[schedule] 예약 실행을 해제했습니다."
+                f"[schedule] 예약 실행을 해제했습니다: {', '.join(removed)}"
                 if removed
                 else "[schedule] 등록된 예약 실행이 없습니다."
             )
             return 0
         if args.at is not None:
             hour, minute = schedule.parse_time(args.at)
-            log_path = OUTPUT_DIR / "logs" / "collect.log"
-            agent = schedule.build_agent(
-                hour=hour,
-                minute=minute,
-                uv=schedule.find_uv(),
-                project_root=PROJECT_ROOT,
-                log_path=log_path,
-                home=Path.home(),
-            )
-            schedule.install(agent, path=path)
-            print(
-                f"[schedule] 매일 {hour:02d}:{minute:02d}(이 Mac의 시각)에 collect를 실행합니다.\n"
-                f"설정 파일: {path}\n실행 기록: {_display_path(log_path)}"
-            )
-            return 0
+            _install("collect", {"StartCalendarInterval": {"Hour": hour, "Minute": minute}})
+        if args.poll is not None:
+            _install("poll", {"StartInterval": args.poll * 60})
     except (ValueError, schedule.ScheduleError) as exc:
         print(f"[schedule] {exc}", file=sys.stderr)
         return 1
 
-    state = schedule.status(path=path)
-    if not state.installed:
-        print("[schedule] 등록된 예약 실행이 없습니다. `--at 07:00`처럼 시각을 주면 등록합니다.")
-        return 0
-    loaded = "켜짐" if state.loaded else "꺼짐 (launchd에 올라가 있지 않음)"
-    last = state.last_exit if state.last_exit is not None else "아직 실행 전"
-    print(
-        f"[schedule] 매일 {state.hour:02d}:{state.minute:02d} collect 실행 · 상태: {loaded} · "
-        f"마지막 종료 코드: {last}\n설정 파일: {path}"
-    )
+    for command, example in (("collect", "--at 07:00"), ("poll", "--poll 10")):
+        state = schedule.status(path=schedule.agent_path(command))
+        if not state.installed:
+            print(f"[schedule] {command}: 등록 안 됨 (`schedule {example}`처럼 등록합니다)")
+            continue
+        loaded = "켜짐" if state.loaded else "꺼짐 (launchd에 올라가 있지 않음)"
+        last = state.last_exit if state.last_exit is not None else "아직 실행 전"
+        print(
+            f"[schedule] {command}: {state.when} 실행 · {loaded} · 마지막 종료 코드: {last} · "
+            f"실행 기록: {_display_path(_log_path(command))}"
+        )
     return 0
+
+
+def _install(command: str, timing: dict[str, Any]) -> None:
+    agent = schedule.build_agent(
+        command,
+        timing,
+        uv=schedule.find_uv(),
+        project_root=PROJECT_ROOT,
+        log_path=_log_path(command),
+        home=Path.home(),
+    )
+    schedule.install(agent, path=schedule.agent_path(command))
+
+
+def _log_path(command: str) -> Path:
+    return OUTPUT_DIR / "logs" / f"{command}.log"
 
 
 def _collect_news(settings: Settings) -> tuple[CandidateBatch, Path] | None:
@@ -471,7 +524,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     collect.set_defaults(handler=run_collect)
 
-    poll = commands.add_parser("poll", help="3~4단계: 제작승인 항목 렌더링과 업로드 (5~10분마다)")
+    poll = commands.add_parser("poll", help="3단계: 제작승인 항목을 영상으로 만든다 (5~10분마다)")
     poll.set_defaults(handler=run_poll)
 
     news = commands.add_parser(
@@ -498,13 +551,18 @@ def build_parser() -> argparse.ArgumentParser:
     register_items.set_defaults(handler=run_register)
 
     plan = commands.add_parser(
-        "schedule", help="collect를 매일 정해진 시각에 실행하도록 Mac(launchd)에 등록·해제·확인"
+        "schedule", help="collect와 poll을 정해진 때에 실행하도록 Mac(launchd)에 등록·해제·확인"
     )
     when = plan.add_mutually_exclusive_group()
+    when.add_argument("--at", metavar="HH:MM", help="collect를 매일 이 시각에 실행한다 (예: 07:00)")
     when.add_argument(
-        "--at", metavar="HH:MM", help="매일 이 시각에 실행하도록 등록한다 (예: 07:00)"
+        "--poll",
+        type=int,
+        choices=range(5, 11),
+        metavar="분",
+        help="poll을 몇 분마다 실행한다 (5~10). 승인한 항목으로 영상을 만들기 시작한다",
     )
-    when.add_argument("--off", action="store_true", help="예약 실행을 해제한다")
+    when.add_argument("--off", action="store_true", help="두 예약 실행을 모두 해제한다")
     plan.set_defaults(handler=run_schedule)
 
     return parser

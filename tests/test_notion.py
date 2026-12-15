@@ -150,3 +150,65 @@ def test_escape_markdown() -> None:
         "S&P 500 \\*급등\\* \\[속보\\] \\$10 다음 줄"
     )
     assert markdown_url("https://a.example/x (1)") == "https://a.example/x%20%281%29"
+
+
+def test_pages_with_status_filters_by_status() -> None:
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"results": [page_json(1)], "has_more": False})
+
+    client, _ = make_client(handler)
+    assert [page.id for page in client.pages_with_status("제작승인")] == ["page-1"]
+    assert bodies[0]["filter"] == {"property": "진행상태", "status": {"equals": "제작승인"}}
+    assert bodies[0]["sorts"] == [{"timestamp": "created_time", "direction": "ascending"}]
+
+
+def test_page_reads_property_values_as_text() -> None:
+    data = page_json(1, "엔비디아")
+    data["properties"] |= {
+        "카테고리": {"type": "select", "select": {"name": "미국주식"}},
+        "진행상태": {"type": "status", "status": {"name": "제작승인"}},
+        "쇼츠대본_JSON": {
+            "type": "rich_text",
+            "rich_text": [{"plain_text": '{"version"'}, {"plain_text": ": 1}"}],
+        },
+        "영상URL": {"type": "url", "url": None},
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert (request.method, request.url.path) == ("GET", "/v1/pages/page-1")
+        assert request.content == b""
+        return httpx.Response(200, json=data)
+
+    client, _ = make_client(handler)
+    page = client.page("page-1")
+    assert page.title == "엔비디아"
+    assert page.values == {
+        "제목": "엔비디아",
+        "카테고리": "미국주식",
+        "진행상태": "제작승인",
+        "쇼츠대본_JSON": '{"version": 1}',
+        "영상URL": "",
+    }
+
+
+def test_update_page_and_append_markdown() -> None:
+    seen: list[tuple[str, str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json=page_json(1))
+
+    client, _ = make_client(handler)
+    client.update_page("page-1", {"진행상태": {"status": {"name": "오류"}}})
+    client.append_markdown("page-1", "## 오류")
+    assert seen == [
+        ("PATCH", "/v1/pages/page-1", {"properties": {"진행상태": {"status": {"name": "오류"}}}}),
+        (
+            "PATCH",
+            "/v1/pages/page-1/markdown",
+            {"type": "insert_content", "insert_content": {"content": "## 오류"}},
+        ),
+    ]

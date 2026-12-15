@@ -1,8 +1,9 @@
-"""Mac 예약 실행: launchd 사용자 에이전트로 매일 정해진 시각에 `social-links collect`를 실행한다.
+"""Mac 예약 실행: launchd 사용자 에이전트로 `social-links` 명령을 정해진 때에 실행한다.
 
-에이전트 설정 파일은 ~/Library/LaunchAgents/에 두고, 실행 기록은 output/logs/collect.log에
-덧붙인다. 정해진 시각에 Mac이 잠자기 중이었으면 깨어날 때 한 번 실행하고, 꺼져 있었으면
-건너뛴다. 설정 파일에는 이 Mac의 경로가 들어가므로 저장소에 넣지 않는다.
+collect는 매일 정해진 시각에, poll은 몇 분마다 실행한다. 에이전트 설정 파일은
+~/Library/LaunchAgents/에 두고, 실행 기록은 output/logs/명령.log에 덧붙인다. 실행할 때 Mac이
+잠자기 중이었으면 깨어날 때 한 번 실행하고, 꺼져 있었으면 건너뛴다. 설정 파일에는 이 Mac의
+경로가 들어가므로 저장소에 넣지 않는다.
 """
 
 import os
@@ -15,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-LABEL = "com.social-links.collect"
+COMMANDS = ("collect", "poll")
 # 예약 실행 환경의 PATH. launchd는 PATH를 최소로 주므로 Homebrew 경로를 넣는다 (FFmpeg 등).
 BASE_PATH = ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin")
 
@@ -30,8 +31,7 @@ class ScheduleError(RuntimeError):
 class ScheduleStatus:
     installed: bool  # 설정 파일이 있다
     loaded: bool  # launchd에 올라가 있다
-    hour: int | None
-    minute: int | None
+    when: str  # 예: 매일 07:00, 10분마다
     last_exit: str | None  # 마지막 실행의 종료 코드 (실행한 적이 없으면 None)
 
 
@@ -43,8 +43,10 @@ def parse_time(text: str) -> tuple[int, int]:
     return int(match[1]), int(match[2])
 
 
-def agent_path(home: Path | None = None) -> Path:
-    return (home or Path.home()) / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+def agent_path(command: str, home: Path | None = None) -> Path:
+    """설정 파일 경로. 파일 이름이 launchd에 올리는 이름(Label)과 같다."""
+    folder = (home or Path.home()) / "Library" / "LaunchAgents"
+    return folder / f"com.social-links.{command}.plist"
 
 
 def find_uv() -> str:
@@ -60,15 +62,21 @@ def find_uv() -> str:
 
 
 def build_agent(
-    *, hour: int, minute: int, uv: str, project_root: Path, log_path: Path, home: Path
+    command: str,
+    timing: dict[str, Any],
+    *,
+    uv: str,
+    project_root: Path,
+    log_path: Path,
+    home: Path,
 ) -> dict[str, Any]:
-    """launchd 에이전트 설정."""
+    """launchd 에이전트 설정. timing은 StartCalendarInterval(시각)이나 StartInterval(초)이다."""
     path = [str(Path(uv).parent), *(p for p in BASE_PATH if p != str(Path(uv).parent))]
     return {
-        "Label": LABEL,
-        "ProgramArguments": [uv, "run", "--project", str(project_root), "social-links", "collect"],
+        "Label": agent_path(command).stem,
+        "ProgramArguments": [uv, "run", "--project", str(project_root), "social-links", command],
         "WorkingDirectory": str(project_root),
-        "StartCalendarInterval": {"Hour": hour, "Minute": minute},
+        **timing,
         "StandardOutPath": str(log_path),
         "StandardErrorPath": str(log_path),
         "EnvironmentVariables": {
@@ -87,7 +95,7 @@ def install(
     domain = f"gui/{uid if uid is not None else os.getuid()}"
     path.parent.mkdir(parents=True, exist_ok=True)
     Path(agent["StandardOutPath"]).parent.mkdir(parents=True, exist_ok=True)
-    run(["launchctl", "bootout", f"{domain}/{LABEL}"])  # 올라가 있지 않으면 실패해도 된다
+    run(["launchctl", "bootout", f"{domain}/{agent['Label']}"])  # 안 올라가 있으면 실패해도 된다
     path.write_bytes(plistlib.dumps(agent))
     result = run(["launchctl", "bootstrap", domain, str(path)])
     if result.returncode != 0:
@@ -98,7 +106,7 @@ def uninstall(*, path: Path, run: Runner | None = None, uid: int | None = None) 
     """launchd에서 내리고 설정 파일을 지운다. 등록된 적이 없으면 False."""
     run = run or _run
     domain = f"gui/{uid if uid is not None else os.getuid()}"
-    run(["launchctl", "bootout", f"{domain}/{LABEL}"])
+    run(["launchctl", "bootout", f"{domain}/{path.stem}"])
     if not path.exists():
         return False
     path.unlink()
@@ -107,18 +115,22 @@ def uninstall(*, path: Path, run: Runner | None = None, uid: int | None = None) 
 
 def status(*, path: Path, run: Runner | None = None, uid: int | None = None) -> ScheduleStatus:
     run = run or _run
-    hour = minute = None
-    if path.exists():
-        interval = plistlib.loads(path.read_bytes()).get("StartCalendarInterval", {})
-        hour, minute = interval.get("Hour"), interval.get("Minute")
+    when = _when(plistlib.loads(path.read_bytes())) if path.exists() else ""
     domain = f"gui/{uid if uid is not None else os.getuid()}"
-    result = run(["launchctl", "print", f"{domain}/{LABEL}"])
+    result = run(["launchctl", "print", f"{domain}/{path.stem}"])
     loaded = result.returncode == 0
     match = re.search(r"last exit code = (.+)", result.stdout) if loaded else None
     last_exit = match[1].strip() if match else None
     if last_exit and "never exited" in last_exit:
         last_exit = None
-    return ScheduleStatus(path.exists(), loaded, hour, minute, last_exit)
+    return ScheduleStatus(path.exists(), loaded, when, last_exit)
+
+
+def _when(agent: dict[str, Any]) -> str:
+    if "StartInterval" in agent:
+        return f"{agent['StartInterval'] // 60}분마다"
+    at = agent["StartCalendarInterval"]
+    return f"매일 {at['Hour']:02d}:{at['Minute']:02d}"
 
 
 def _run(command: Sequence[str]) -> subprocess.CompletedProcess[str]:

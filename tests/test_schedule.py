@@ -23,8 +23,8 @@ class FakeLaunchctl:
 
 def agent(tmp_path: Path) -> dict:
     return schedule.build_agent(
-        hour=7,
-        minute=0,
+        "collect",
+        {"StartCalendarInterval": {"Hour": 7, "Minute": 0}},
         uv="/opt/homebrew/bin/uv",
         project_root=tmp_path / "project",
         log_path=tmp_path / "project" / "output" / "logs" / "collect.log",
@@ -61,14 +61,14 @@ def test_agent_runs_collect_daily_with_uv(tmp_path: Path) -> None:
 
 def test_install_writes_agent_and_reloads_it(tmp_path: Path) -> None:
     launchctl = FakeLaunchctl()
-    path = tmp_path / "LaunchAgents" / f"{schedule.LABEL}.plist"
+    path = schedule.agent_path("collect", tmp_path)
     config = agent(tmp_path)
 
     schedule.install(config, path=path, run=launchctl, uid=501)
 
     assert plistlib.loads(path.read_bytes()) == config
     assert launchctl.commands == [
-        ["launchctl", "bootout", f"gui/501/{schedule.LABEL}"],
+        ["launchctl", "bootout", "gui/501/com.social-links.collect"],
         ["launchctl", "bootstrap", "gui/501", str(path)],
     ]
     assert (tmp_path / "project" / "output" / "logs").is_dir()
@@ -96,8 +96,23 @@ def test_status_reads_time_and_last_exit(tmp_path: Path) -> None:
 
     state = schedule.status(path=path, run=launchctl, uid=501)
 
-    assert (state.installed, state.loaded, state.hour, state.minute) == (True, True, 7, 0)
+    assert (state.installed, state.loaded, state.when) == (True, True, "매일 07:00")
     assert state.last_exit == "0"
+
+
+def test_poll_agent_runs_every_few_minutes(tmp_path: Path) -> None:
+    path = schedule.agent_path("poll", tmp_path)
+    launchctl = FakeLaunchctl()
+    common = {"uv": "/usr/bin/uv", "project_root": tmp_path, "home": tmp_path}
+    config = schedule.build_agent(
+        "poll", {"StartInterval": 600}, log_path=tmp_path / "poll.log", **common
+    )
+    schedule.install(config, path=path, run=launchctl, uid=501)
+
+    assert config["ProgramArguments"][-1] == "poll"
+    assert schedule.status(path=path, run=launchctl, uid=501).when == "10분마다"
+    # collect의 예약과 이름이 달라 서로 덮어쓰지 않는다
+    assert launchctl.commands[-1] == ["launchctl", "print", "gui/501/com.social-links.poll"]
 
 
 def test_status_before_first_run(tmp_path: Path) -> None:

@@ -15,8 +15,8 @@
 - 뉴스 후보 수집: 네이버 뉴스 검색 API (네이버 클라우드 플랫폼의 NAVER API HUB, 최근 24시간 기사)
 - 이슈 선정·팩트 확인·대본 생성: Claude API (Claude Opus 5.5) + 웹 검색·페이지 읽기 도구
 - 데이터·상태 관리: Notion API (승인 여부는 5~10분마다 조회)
-- 음성: ElevenLabs (한국어 음성 샘플 비교 후 최종 확인)
-- 영상: 로컬 FFmpeg, 자막은 ASS, 배경은 주제별로 준비한 이미지
+- 음성: ElevenLabs (긴 숫자는 한글로 바꿔 보내고, 만든 음성을 Mac 음성 인식으로 받아써 숫자를 검사)
+- 영상: 로컬 FFmpeg, 자막은 ASS, 배경은 카테고리별로 준비한 이미지(`assets/backgrounds/`)
 - 업로드: 통합 업로드 API (Ayrshare 또는 Blotato, 선택 예정)
 
 각 단계는 명령줄에서 따로 실행할 수 있는 스크립트로 만든다. 나중에 GitHub Actions 같은 클라우드 예약 실행으로 옮기기 쉽게 하기 위해서다.
@@ -27,13 +27,14 @@
 - 자막 폰트: `Pretendard ExtraBold`. FFmpeg에 `ass=자막.ass:fontsdir=$HOME/Library/Fonts`처럼 폰트 폴더를 꼭 지정한다 (지정하지 않으면 폰트를 못 찾고 오류 없이 다른 글꼴로 바뀐다)
 - Claude API 로그인: `brew install anthropics/tap/ant` 후 `ant auth login` (사람 없이 도는 예약 실행에는 `.env`의 `ANTHROPIC_API_KEY`)
 - 설치: `uv sync`
-- 실행: `uv run social-links collect` (1~2단계: 이슈 선정 → 팩트 확인 → 대본 → Notion `검수대기` 등록. Claude API 사용료가 든다), `uv run social-links poll` (3~4단계)
+- 실행: `uv run social-links collect` (1~2단계: 이슈 선정 → 팩트 확인 → 대본 → Notion `검수대기` 등록. Claude API 사용료가 든다), `uv run social-links poll` (3단계: `제작승인` 항목을 영상으로 만들어 `output/videos/`에 저장. ElevenLabs 크레딧이 든다. 4단계 업로드는 아직 없다)
   - `collect --issues 파일`: 이슈를 새로 고르지 않고 저장된 선정 결과(`output/issues/`)로 이어서 만든다
   - `collect --lineup domestic` 또는 `us_stock`: 한 편성만 만든다 (예: `반려` 뒤 다시 만들 때)
   - `collect --no-notion`: Notion에 등록하지 않고 결과를 `output/items/`에만 저장한다
 - Notion 등록만 다시 하기: `uv run social-links register output/items/파일` (Claude API를 다시 부르지 않는다)
-- 예약 실행: `uv run social-links schedule --at 07:00` (매일 collect 실행 등록·시각 변경), `schedule --off` (해제), `schedule` (상태 보기). 실행 기록은 `output/logs/collect.log`
+- 예약 실행: `uv run social-links schedule --at 07:00` (매일 collect 실행 등록·시각 변경), `schedule --poll 10` (10분마다 poll 실행), `schedule --off` (둘 다 해제), `schedule` (상태 보기). 실행 기록은 `output/logs/collect.log`, `output/logs/poll.log`
 - Notion 토큰: `.env`의 `NOTION_TOKEN` (만드는 방법은 `.env.example`)
+- ElevenLabs 키: `.env`의 `ELEVENLABS_API_KEY` (Text to Speech 권한만). 음성을 바꾸려면 `ELEVENLABS_VOICE_ID`
 - 뉴스 후보만 모아 보기: `uv run social-links news` (결과는 `output/news/`에 저장)
 - 이슈 선정까지 해 보기: `uv run social-links issues` (뉴스를 새로 모으거나 `--candidates 파일`로 저장된 후보를 쓴다. 결과는 `output/issues/`에 저장되고 Claude API 사용료가 든다)
 - 테스트: `uv run pytest`
@@ -59,6 +60,6 @@
 - 의존성은 uv로 관리한다(`uv add`, 개발용은 `uv add --dev`). `pip`로 직접 설치하지 않는다.
 - 코드는 `src/social_links/` 아래에 둔다. 새 명령은 `cli.py`에 하위 명령으로 추가한다.
 - 설정과 비밀 값은 `config.py`의 `Settings`로 읽는다. 환경 변수를 추가하면 `.env.example`에도 적는다.
-- 음성·이미지·영상 같은 생성물은 `output/`에 두고 커밋하지 않는다.
+- 음성·이미지·영상 같은 생성물은 `output/`에 두고 커밋하지 않는다. 영상의 재료인 배경 이미지는 `assets/backgrounds/`에 두고 커밋한다.
 - 작업을 마치기 전에 `uv run ruff format`, `uv run ruff check`, `uv run pytest`를 통과시킨다.
 - 타입 힌트를 붙이고, 주석과 docstring은 한국어로 쓴다.

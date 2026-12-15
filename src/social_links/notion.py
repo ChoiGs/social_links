@@ -1,13 +1,13 @@
-"""Notion API 클라이언트: 파이프라인 DB에 페이지를 만들고 최근 페이지를 읽는다.
+"""Notion API 클라이언트: 파이프라인 DB의 페이지를 만들고, 찾고, 읽고, 고친다.
 
 토큰은 Notion 내부 연결(Developer connection)의 API 토큰이고, 연결에 DB 접근 권한을 줘야 한다
 (.env.example 참고). 요청 한도(연결마다 분당 약 180회)를 넘으면 Retry-After만큼 기다렸다 다시
-보낸다. 페이지 만들기는 서버 오류가 나도 저장됐을 수 있어서 다시 보내지 않는다.
+보낸다. 페이지 만들기와 본문 덧붙이기는 서버 오류가 나도 저장됐을 수 있어서 다시 보내지 않는다.
 """
 
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from types import TracebackType
 from typing import Any, Self
@@ -35,6 +35,8 @@ class NotionPage:
     url: str
     title: str
     created_at: datetime
+    # 속성마다 글로 읽은 값. DB를 조회한 결과에는 제목만 오고, page()로 읽으면 모두 온다.
+    values: dict[str, str] = field(default_factory=dict)
 
 
 class NotionClient:
@@ -69,12 +71,20 @@ class NotionClient:
 
     def pages_created_since(self, since: datetime) -> list[NotionPage]:
         """since 이후에 만든 페이지를 최근 것부터 돌려준다."""
+        created = {
+            "timestamp": "created_time",
+            "created_time": {"on_or_after": since.isoformat()},
+        }
+        return self._query(created, "descending")
+
+    def pages_with_status(self, status: str) -> list[NotionPage]:
+        """진행상태가 status인 페이지를 먼저 만든 것부터 돌려준다."""
+        return self._query({"property": "진행상태", "status": {"equals": status}}, "ascending")
+
+    def _query(self, condition: dict[str, Any], direction: str) -> list[NotionPage]:
         body: dict[str, Any] = {
-            "filter": {
-                "timestamp": "created_time",
-                "created_time": {"on_or_after": since.isoformat()},
-            },
-            "sorts": [{"timestamp": "created_time", "direction": "descending"}],
+            "filter": condition,
+            "sorts": [{"timestamp": "created_time", "direction": direction}],
             "page_size": 100,
         }
         pages: list[NotionPage] = []
@@ -96,8 +106,21 @@ class NotionClient:
         }
         return _page(self._request("POST", "/pages", body, idempotent=False))
 
+    def page(self, page_id: str) -> NotionPage:
+        """페이지 하나를 속성 값까지 읽는다."""
+        return _page(self._request("GET", f"/pages/{page_id}", None, idempotent=True))
+
+    def update_page(self, page_id: str, properties: dict[str, Any]) -> None:
+        body = {"properties": properties}
+        self._request("PATCH", f"/pages/{page_id}", body, idempotent=True)
+
+    def append_markdown(self, page_id: str, markdown: str) -> None:
+        """페이지 본문 끝에 덧붙인다."""
+        body = {"type": "insert_content", "insert_content": {"content": markdown}}
+        self._request("PATCH", f"/pages/{page_id}/markdown", body, idempotent=False)
+
     def _request(
-        self, method: str, path: str, body: dict[str, Any], *, idempotent: bool
+        self, method: str, path: str, body: dict[str, Any] | None, *, idempotent: bool
     ) -> dict[str, Any]:
         for attempt in range(MAX_RETRIES + 1):
             try:
@@ -150,16 +173,28 @@ def _error_message(response: httpx.Response) -> str:
 
 def _page(data: dict[str, Any]) -> NotionPage:
     title = ""
-    for prop in data.get("properties", {}).values():
+    properties = data.get("properties", {})
+    for prop in properties.values():
         if prop.get("type") == "title":
-            title = "".join(part.get("plain_text", "") for part in prop.get("title", []))
+            title = _plain(prop)
             break
     return NotionPage(
         id=data["id"],
         url=data.get("url", ""),
         title=title,
         created_at=datetime.fromisoformat(data["created_time"]),
+        values={name: _plain(prop) for name, prop in properties.items()},
     )
+
+
+def _plain(prop: dict[str, Any]) -> str:
+    """속성 값을 글로 읽는다 (제목·글, 선택·상태의 이름, 주소). 비어 있으면 빈 글이다."""
+    value = prop.get(prop.get("type", ""))
+    if isinstance(value, list):
+        return "".join(part.get("plain_text", "") for part in value)
+    if isinstance(value, dict):
+        return value.get("name", "")
+    return value if isinstance(value, str) else ""
 
 
 def text_items(content: str, *, link: str | None = None) -> list[dict[str, Any]]:

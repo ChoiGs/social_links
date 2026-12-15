@@ -22,6 +22,9 @@ KST = ZoneInfo("Asia/Seoul")
 # 비밀 값이 아니라서 기본값으로 두고, DB를 새로 만들면 NOTION_DATA_SOURCE_ID로 바꾼다.
 NOTION_DATA_SOURCE_ID = "43390311-9f3b-81b4-a8d0-000b45941a30"
 
+# 나레이션에 쓰는 ElevenLabs 음성 (docs/SPEC.md 9. 결정 기록). 비밀 값이 아니다.
+ELEVENLABS_VOICE_ID = "zm5lnXI1GNd186rhQ5mW"
+
 
 class Settings(BaseSettings):
     """환경 변수 이름은 필드 이름을 대문자로 쓴 것이다 (예: DOMESTIC_VIDEO_COUNT)."""
@@ -54,6 +57,12 @@ class Settings(BaseSettings):
     )
     notion_data_source_id: str = Field(
         default=NOTION_DATA_SOURCE_ID, description="파이프라인 Notion DB의 데이터 소스 ID"
+    )
+    elevenlabs_api_key: SecretStr | None = Field(
+        default=None, description="ElevenLabs API 키 (Text to Speech 권한)"
+    )
+    elevenlabs_voice_id: str = Field(
+        default=ELEVENLABS_VOICE_ID, description="나레이션에 쓰는 ElevenLabs 음성의 Voice ID"
     )
 
     @model_validator(mode="after")
