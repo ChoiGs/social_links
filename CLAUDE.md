@@ -26,7 +26,13 @@
 - 준비: `brew install uv` (Python 3.14는 uv가 알아서 받는다)
 - Claude API 로그인: `brew install anthropics/tap/ant` 후 `ant auth login` (사람 없이 도는 예약 실행에는 `.env`의 `ANTHROPIC_API_KEY`)
 - 설치: `uv sync`
-- 실행: `uv run social-links collect` (1~2단계), `uv run social-links poll` (3~4단계)
+- 실행: `uv run social-links collect` (1~2단계: 이슈 선정 → 팩트 확인 → 대본 → Notion `검수대기` 등록. Claude API 사용료가 든다), `uv run social-links poll` (3~4단계)
+  - `collect --issues 파일`: 이슈를 새로 고르지 않고 저장된 선정 결과(`output/issues/`)로 이어서 만든다
+  - `collect --lineup domestic` 또는 `us_stock`: 한 편성만 만든다 (예: `반려` 뒤 다시 만들 때)
+  - `collect --no-notion`: Notion에 등록하지 않고 결과를 `output/items/`에만 저장한다
+- Notion 등록만 다시 하기: `uv run social-links register output/items/파일` (Claude API를 다시 부르지 않는다)
+- 예약 실행: `uv run social-links schedule --at 07:00` (매일 collect 실행 등록·시각 변경), `schedule --off` (해제), `schedule` (상태 보기). 실행 기록은 `output/logs/collect.log`
+- Notion 토큰: `.env`의 `NOTION_TOKEN` (만드는 방법은 `.env.example`)
 - 뉴스 후보만 모아 보기: `uv run social-links news` (결과는 `output/news/`에 저장)
 - 이슈 선정까지 해 보기: `uv run social-links issues` (뉴스를 새로 모으거나 `--candidates 파일`로 저장된 후보를 쓴다. 결과는 `output/issues/`에 저장되고 Claude API 사용료가 든다)
 - 테스트: `uv run pytest`

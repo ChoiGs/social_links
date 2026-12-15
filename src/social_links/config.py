@@ -18,6 +18,10 @@ OUTPUT_DIR = PROJECT_ROOT / "output"
 # 수집 기간과 파일 이름의 시각은 한국 시각으로 쓴다.
 KST = ZoneInfo("Asia/Seoul")
 
+# 파이프라인 Notion DB `경제_부동산_쇼츠_파이프라인`의 데이터 소스 ID (docs/SPEC.md 5. 데이터).
+# 비밀 값이 아니라서 기본값으로 두고, DB를 새로 만들면 NOTION_DATA_SOURCE_ID로 바꾼다.
+NOTION_DATA_SOURCE_ID = "43390311-9f3b-81b4-a8d0-000b45941a30"
+
 
 class Settings(BaseSettings):
     """환경 변수 이름은 필드 이름을 대문자로 쓴 것이다 (예: DOMESTIC_VIDEO_COUNT)."""
@@ -44,6 +48,12 @@ class Settings(BaseSettings):
     )
     anthropic_api_key: SecretStr | None = Field(
         default=None, description="Claude API 키. 없으면 `ant auth login` 로그인 정보를 쓴다"
+    )
+    notion_token: SecretStr | None = Field(
+        default=None, description="Notion 내부 연결(Developer connection)의 API 토큰"
+    )
+    notion_data_source_id: str = Field(
+        default=NOTION_DATA_SOURCE_ID, description="파이프라인 Notion DB의 데이터 소스 ID"
     )
 
     @model_validator(mode="after")

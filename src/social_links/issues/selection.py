@@ -21,6 +21,7 @@ from social_links.news.candidates import CandidateBatch, NewsCandidate
 from social_links.news.keywords import Category
 
 LineupKey = Literal["domestic", "us_stock"]
+LINEUP_NAMES: dict[LineupKey, str] = {"domestic": "국내 경제·부동산", "us_stock": "미국 주식"}
 
 # 고르는 판단이 그날 영상의 품질을 정하므로 생각을 충분히 하게 한다 (Opus 5.5 기본값은 medium).
 EFFORT = "high"
@@ -47,8 +48,8 @@ class Lineup:
 def make_lineups(domestic_count: int, us_stock_count: int) -> tuple[Lineup, ...]:
     """설정의 편성별 영상 수로 편성 목록을 만든다."""
     return (
-        Lineup("domestic", "국내 경제·부동산", ("경제", "부동산"), domestic_count),
-        Lineup("us_stock", "미국 주식", ("미국주식",), us_stock_count),
+        Lineup("domestic", LINEUP_NAMES["domestic"], ("경제", "부동산"), domestic_count),
+        Lineup("us_stock", LINEUP_NAMES["us_stock"], ("미국주식",), us_stock_count),
     )
 
 

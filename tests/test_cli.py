@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
@@ -5,14 +6,37 @@ from pathlib import Path
 import anthropic
 import httpx
 import pytest
-from fake_claude import fake_claude_client
+from fake_claude import (
+    fake_claude_client,
+    fake_claude_responses,
+    fetch_blocks,
+    response,
+    text_block,
+    tool_use_block,
+)
+from samples import (
+    HANKYUNG_URL,
+    NOW,
+    WINDOW_END,
+    WINDOW_START,
+    YNA_URL,
+    draft_dict,
+    make_fact_check,
+    make_issue,
+    make_script_result,
+    make_selection,
+    report_dict,
+)
 
 from social_links import cli
 from social_links.cli import main
 from social_links.config import KST, Settings
+from social_links.factcheck import SUBMIT_TOOL
+from social_links.items import ShortsItem, save_item
 from social_links.news.candidates import CandidateBatch, NewsCandidate
 from social_links.news.keywords import CATEGORY_KEYWORDS
 from social_links.news.naver import NaverNewsClient
+from social_links.notion import NotionClient
 
 
 def test_help_lists_commands(capsys: pytest.CaptureFixture[str]) -> None:
@@ -20,7 +44,7 @@ def test_help_lists_commands(capsys: pytest.CaptureFixture[str]) -> None:
         main(["--help"])
     assert exit_info.value.code == 0
     output = capsys.readouterr().out
-    for command in ("collect", "poll", "news", "issues"):
+    for command in ("collect", "poll", "news", "issues", "register", "schedule"):
         assert command in output
 
 
@@ -39,6 +63,8 @@ def use_settings(monkeypatch: pytest.MonkeyPatch, **env: str) -> None:
         "DOMESTIC_VIDEO_COUNT",
         "US_STOCK_VIDEO_COUNT",
         "ANTHROPIC_API_KEY",
+        "NOTION_TOKEN",
+        "NOTION_DATA_SOURCE_ID",
     )
     for name in names:
         monkeypatch.delenv(name, raising=False)
@@ -175,3 +201,204 @@ def test_issues_reports_unreadable_candidates_file(
 
     assert main(["issues", "--candidates", str(tmp_path / "missing.json")]) == 1
     assert "뉴스 후보 파일을 읽지 못했습니다" in capsys.readouterr().err
+
+
+def fake_notion(
+    monkeypatch: pytest.MonkeyPatch, *, status: int = 200, create_status: int = 200
+) -> list[httpx.Request]:
+    """Notion API 대신 정해 둔 답을 주는 클라이언트를 쓰게 하고, 받은 요청 목록을 돌려준다."""
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if status != 200:
+            return httpx.Response(status, json={"code": "unauthorized", "message": "invalid"})
+        if request.url.path == "/v1/pages" and create_status != 200:
+            return httpx.Response(create_status, json={"code": "conflict", "message": "busy"})
+        page = {
+            "id": "page-new",
+            "url": "https://www.notion.so/page-new",
+            "created_time": "2026-12-14T22:00:00.000Z",
+            "properties": {"제목": {"type": "title", "title": [{"plain_text": "지난 주제"}]}},
+        }
+        if request.url.path.endswith("/query"):
+            return httpx.Response(200, json={"results": [page], "has_more": False})
+        return httpx.Response(200, json=page)
+
+    def client_factory(token: str, data_source_id: str) -> NotionClient:
+        http = httpx.Client(transport=httpx.MockTransport(handler))
+        return NotionClient(token, data_source_id, http=http, sleep=lambda seconds: None)
+
+    monkeypatch.setattr(cli, "NotionClient", client_factory)
+    return requests
+
+
+def saved_selection(tmp_path: Path) -> Path:
+    """국내 이슈 1건과 미국 이슈 1건이 든 이슈 선정 파일."""
+    path = tmp_path / "issues.json"
+    selection = make_selection(make_issue("domestic"), make_issue("us_stock"))
+    path.write_text(selection.model_dump_json(), encoding="utf-8")
+    return path
+
+
+def fact_check_response(urls: tuple[str, ...] = (YNA_URL, HANKYUNG_URL)) -> dict:
+    reads = [block for n, url in enumerate(urls) for block in fetch_blocks(url, id=f"srv_{n}")]
+    submit = tool_use_block(SUBMIT_TOOL, report_dict())
+    return response([*reads, submit], stop_reason="tool_use", fetches=len(urls))
+
+
+def script_response() -> dict:
+    return response([text_block(json.dumps(draft_dict(), ensure_ascii=False))])
+
+
+def no_claude(settings: Settings) -> anthropic.Anthropic:
+    raise AssertionError("Claude API를 부르면 안 됩니다.")
+
+
+def test_collect_registers_item_from_saved_selection(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    use_settings(monkeypatch, NOTION_TOKEN="notion-secret")
+    monkeypatch.setattr(cli, "OUTPUT_DIR", tmp_path)
+    notion_requests = fake_notion(monkeypatch)
+    client, claude_requests = fake_claude_responses([fact_check_response(), script_response()])
+    monkeypatch.setattr(cli, "make_client", lambda settings: client)
+
+    args = ["collect", "--issues", str(saved_selection(tmp_path)), "--lineup", "us_stock"]
+    assert main(args) == 0
+
+    output = capsys.readouterr().out
+    assert "Notion 등록(검수대기): https://www.notion.so/page-new" in output
+    assert "Notion 등록 1건" in output
+    assert len(claude_requests) == 2
+    created = [r for r in notion_requests if r.url.path == "/v1/pages"]
+    assert len(created) == 1
+    body = json.loads(created[0].content)
+    assert body["properties"]["진행상태"] == {"status": {"name": "검수대기"}}
+    saved = list((tmp_path / "items").glob("item-*-us_stock-1.json"))
+    assert len(saved) == 1
+    item = ShortsItem.model_validate_json(saved[0].read_text(encoding="utf-8"))
+    assert item.notion_url == "https://www.notion.so/page-new"
+
+
+def test_collect_without_notion_token_stops_before_claude(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    use_settings(monkeypatch)
+    monkeypatch.setattr(cli, "make_client", no_claude)
+
+    assert main(["collect", "--issues", str(saved_selection(tmp_path))]) == 1
+    assert "NOTION_TOKEN" in capsys.readouterr().err
+
+
+def test_collect_stops_when_notion_is_unreachable(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    use_settings(monkeypatch, NOTION_TOKEN="wrong-token")
+    fake_notion(monkeypatch, status=401)
+    monkeypatch.setattr(cli, "make_client", no_claude)
+
+    assert main(["collect", "--issues", str(saved_selection(tmp_path))]) == 1
+    assert "NOTION_TOKEN이 맞는지" in capsys.readouterr().err
+
+
+def test_collect_does_not_register_when_fact_check_fails(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    use_settings(monkeypatch, NOTION_TOKEN="notion-secret")
+    monkeypatch.setattr(cli, "OUTPUT_DIR", tmp_path)
+    notion_requests = fake_notion(monkeypatch)
+    client, claude_requests = fake_claude_responses([fact_check_response(urls=(YNA_URL,))])
+    monkeypatch.setattr(cli, "make_client", lambda settings: client)
+
+    args = ["collect", "--issues", str(saved_selection(tmp_path)), "--lineup", "us_stock"]
+    assert main(args) == 1
+
+    output = capsys.readouterr().out
+    assert "등록 안 함: 실제로 읽은 출처가 언론사·기관 1곳뿐입니다" in output
+    assert len(claude_requests) == 1  # 대본은 쓰지 않는다
+    assert not [r for r in notion_requests if r.url.path == "/v1/pages"]
+    assert len(list((tmp_path / "items").glob("item-*.json"))) == 1
+
+
+def test_collect_without_notion_saves_items_only(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    use_settings(monkeypatch)
+    monkeypatch.setattr(cli, "OUTPUT_DIR", tmp_path)
+    responses = [fact_check_response(), script_response()] * 2
+    client, claude_requests = fake_claude_responses(responses)
+    monkeypatch.setattr(cli, "make_client", lambda settings: client)
+
+    assert main(["collect", "--issues", str(saved_selection(tmp_path)), "--no-notion"]) == 0
+
+    output = capsys.readouterr().out
+    assert "이슈 2건 중 대본 2건, Notion 없이 결과만 저장" in output
+    assert len(claude_requests) == 4
+    assert len(list((tmp_path / "items").glob("item-*.json"))) == 2
+
+
+def test_schedule_rejects_bad_time(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["schedule", "--at", "25:00"]) == 1
+    assert "HH:MM" in capsys.readouterr().err
+
+
+def test_collect_keeps_item_when_notion_registration_fails(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    use_settings(monkeypatch, NOTION_TOKEN="notion-secret")
+    monkeypatch.setattr(cli, "OUTPUT_DIR", tmp_path)
+    fake_notion(monkeypatch, create_status=409)
+    client, _ = fake_claude_responses([fact_check_response(), script_response()])
+    monkeypatch.setattr(cli, "make_client", lambda settings: client)
+
+    args = ["collect", "--issues", str(saved_selection(tmp_path)), "--lineup", "us_stock"]
+    assert main(args) == 1
+
+    assert "social-links register" in capsys.readouterr().out
+    (saved,) = (tmp_path / "items").glob("item-*.json")
+    item = ShortsItem.model_validate_json(saved.read_text(encoding="utf-8"))
+    assert item.ready and item.notion_url is None and item.notion_error
+
+
+def saved_item(tmp_path: Path, **fields: object) -> Path:
+    values: dict[str, object] = {
+        "created_at": NOW,
+        "window_start": WINDOW_START,
+        "window_end": WINDOW_END,
+        "issue": make_issue(),
+        "fact_check": make_fact_check(),
+        "script": make_script_result(),
+    }
+    values.update(fields)
+    return save_item(ShortsItem.model_validate(values), tmp_path / "items")
+
+
+def test_register_saved_item_once(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    use_settings(monkeypatch, NOTION_TOKEN="notion-secret")
+    requests = fake_notion(monkeypatch)
+    monkeypatch.setattr(cli, "make_client", no_claude)
+    path = saved_item(tmp_path, notion_error="이전 실패")
+
+    assert main(["register", str(path)]) == 0
+    assert "Notion 등록(검수대기): https://www.notion.so/page-new" in capsys.readouterr().out
+    item = ShortsItem.model_validate_json(path.read_text(encoding="utf-8"))
+    assert (item.notion_url, item.notion_error) == ("https://www.notion.so/page-new", None)
+
+    assert main(["register", str(path)]) == 0  # 두 번 등록하지 않는다
+    assert "이미 등록한 항목" in capsys.readouterr().out
+    assert len([r for r in requests if r.url.path == "/v1/pages"]) == 1
+
+
+def test_register_refuses_item_without_script(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    use_settings(monkeypatch, NOTION_TOKEN="notion-secret")
+    requests = fake_notion(monkeypatch)
+    path = saved_item(tmp_path, script=None, errors=["출처가 1곳뿐입니다."])
+
+    assert main(["register", str(path)]) == 1
+    assert "등록할 수 없는 항목" in capsys.readouterr().out
+    assert requests == []

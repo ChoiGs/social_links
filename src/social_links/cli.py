@@ -1,9 +1,12 @@
 """명령줄 진입점. Mac 예약 실행은 이 명령들을 호출한다.
 
-- collect: 1~2단계. 이슈를 골라 대본을 만들고 Notion에 `검수대기`로 등록한다. 매일 아침 1회.
+- collect: 1~2단계. 이슈를 골라 팩트를 확인하고 대본을 만들어 Notion에 `검수대기`로 등록한다.
+  매일 아침 1회.
 - poll: 3~4단계. `제작승인` 항목을 찾아 렌더링하고 3개 플랫폼에 올린다. 5~10분마다.
 - news: 1단계 중 뉴스 후보 수집만 따로 실행해 결과를 확인한다.
 - issues: 1단계 중 뉴스 후보 수집과 이슈 선정까지 실행해 결과를 확인한다.
+- register: 저장된 항목(output/items/)을 Notion에 등록한다. Notion 등록만 실패했을 때 쓴다.
+- schedule: collect를 매일 정해진 시각에 실행하도록 Mac(launchd)에 등록하거나 해제한다.
 """
 
 import argparse
@@ -14,28 +17,248 @@ from pathlib import Path
 
 import anthropic
 
-from social_links.claude import MODEL, make_client
+from social_links import factcheck, schedule, script
+from social_links.claude import MODEL, TokenUsage, make_client
 from social_links.config import KST, OUTPUT_DIR, PROJECT_ROOT, Settings, get_settings
+from social_links.factcheck import FactCheckError, verify_issue
 from social_links.issues.selection import (
+    LINEUP_NAMES,
+    IssueSelection,
+    Lineup,
+    LineupKey,
     SelectionError,
     describe,
     make_lineups,
     save_selection,
     select_issues,
 )
+from social_links.items import ShortsItem, recent_topics, register, save_item
 from social_links.news.candidates import CandidateBatch, collect_candidates, save_batch, summarize
 from social_links.news.keywords import CATEGORY_KEYWORDS
 from social_links.news.naver import NaverApiError, NaverNewsClient
+from social_links.notion import NotionClient, NotionError
+from social_links.script import ScriptError, write_script
+
+NOTION_SETUP = (
+    "Notion 토큰이 없습니다. DB가 있는 워크스페이스의 https://app.notion.com/developers/connections "
+    "에서 연결을 만들고(API token), Content access에서 `경제_부동산_쇼츠_파이프라인` DB에 접근 "
+    "권한을 준 뒤 토큰을 .env의 NOTION_TOKEN에 넣어 주세요. Notion 없이 결과만 보려면 "
+    "--no-notion을 붙입니다."
+)
 
 
 def run_collect(args: argparse.Namespace) -> int:
     settings = get_settings()
+    now = datetime.now(KST)
+    print(f"[collect] {now:%Y-%m-%d %H:%M} 시작", file=sys.stderr)
+
+    selection: IssueSelection | None = None
+    if args.issues is not None:
+        try:
+            selection = IssueSelection.model_validate_json(args.issues.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"[collect] 이슈 선정 파일을 읽지 못했습니다: {exc}", file=sys.stderr)
+            return 1
+
+    # Claude 사용료를 쓰기 전에 Notion에 접근할 수 있는지 먼저 확인한다.
+    notion: NotionClient | None = None
+    recent: list[str] = []
+    if not args.no_notion:
+        if settings.notion_token is None:
+            print(f"[collect] {NOTION_SETUP}", file=sys.stderr)
+            return 1
+        notion = NotionClient(
+            settings.notion_token.get_secret_value(), settings.notion_data_source_id
+        )
+        try:
+            recent = recent_topics(notion, now=now)
+        except NotionError as exc:
+            print(f"[collect] Notion DB를 읽지 못했습니다. {exc}", file=sys.stderr)
+            notion.close()
+            return 1
+        print(f"[collect] 최근 7일 안에 등록한 주제 {len(recent)}건을 피합니다.", file=sys.stderr)
+
+    try:
+        return _collect(args, settings, selection, notion, recent, now)
+    finally:
+        if notion is not None:
+            notion.close()
+
+
+def _collect(
+    args: argparse.Namespace,
+    settings: Settings,
+    selection: IssueSelection | None,
+    notion: NotionClient | None,
+    recent: list[str],
+    now: datetime,
+) -> int:
+    try:
+        client = make_client(settings)
+        if selection is None:
+            selection = _select(client, settings, args.lineup, recent, now)
+    except anthropic.AnthropicError as exc:
+        print(f"[collect] {_claude_failure(exc)}", file=sys.stderr)
+        return 1
+    if selection is None:
+        return 1
+
+    issues = [i for i in selection.issues if args.lineup is None or i.lineup == args.lineup]
+    if not issues:
+        print("[collect] 처리할 이슈가 없습니다.", file=sys.stderr)
+        return 1
+
+    items: list[ShortsItem] = []
+    for issue in issues:
+        item = ShortsItem(
+            created_at=datetime.now(KST),
+            window_start=selection.window_start,
+            window_end=selection.window_end,
+            issue=issue,
+        )
+        print(f"\n■ {item.label}: [{issue.category}] {issue.topic}")
+        try:
+            _make_item(client, item)
+        except anthropic.AuthenticationError as exc:
+            print(f"[collect] {_claude_failure(exc)}", file=sys.stderr)
+            return 1
+        path = save_item(item, OUTPUT_DIR / "items")
+        if item.ready and notion is not None:
+            _register(notion, item)
+            save_item(item, OUTPUT_DIR / "items")
+        print(*_item_result(item, path), sep="\n")
+        items.append(item)
+
+    print("", *_collect_summary(selection, items, args.issues is None, notion is None), sep="\n")
+    done = all(item.ready and (notion is None or item.notion_url) for item in items)
+    return 0 if done else 1
+
+
+def _select(
+    client: anthropic.Anthropic,
+    settings: Settings,
+    lineup: LineupKey | None,
+    recent: list[str],
+    now: datetime,
+) -> IssueSelection | None:
+    """뉴스 후보를 모아 이슈를 고르고 저장한다. 실패하면 이유를 출력하고 None을 돌려준다."""
+    collected = _collect_news(settings)
+    if collected is None:
+        return None
+    batch, path = collected
     print(
-        f"[collect] 국내 경제·부동산 {settings.domestic_video_count}편, "
-        f"미국 주식 {settings.us_stock_video_count}편. 아직 구현 전입니다 (docs/TODO.md 1주차).",
+        f"[collect] 뉴스 후보 {len(batch.candidates):,}건을 모았습니다 ({_display_path(path)}).",
         file=sys.stderr,
     )
-    return 1
+    lineups = _lineups(settings, lineup)
+    print(f"[collect] Claude({MODEL})로 이슈를 고릅니다.", file=sys.stderr)
+    try:
+        selection = select_issues(client, batch, lineups, now=now, recent_topics=recent)
+    except SelectionError as exc:
+        print(f"[collect] 이슈를 고르지 못했습니다: {exc}", file=sys.stderr)
+        return None
+    path = save_selection(selection, OUTPUT_DIR / "issues")
+    print(*describe(selection, lineups), f"저장 위치: {_display_path(path)}", sep="\n")
+    return selection
+
+
+def _lineups(settings: Settings, only: LineupKey | None) -> tuple[Lineup, ...]:
+    """설정의 편성. 한 편성만 만들면 다른 편성은 0편으로 둔다."""
+    domestic, us_stock = settings.domestic_video_count, settings.us_stock_video_count
+    if only == "domestic":
+        return make_lineups(max(domestic, 1), 0)
+    if only == "us_stock":
+        return make_lineups(0, max(us_stock, 1))
+    return make_lineups(domestic, us_stock)
+
+
+def _make_item(client: anthropic.Anthropic, item: ShortsItem) -> None:
+    """팩트를 확인하고 대본을 쓴다. 실패한 이유는 item.errors에 담는다.
+
+    Claude 인증 실패는 다른 이슈도 똑같이 실패하므로 anthropic.AuthenticationError를 그대로 낸다.
+    """
+    print("[collect] 팩트 확인 중 (웹 검색·페이지 읽기, 몇 분 걸릴 수 있습니다)", file=sys.stderr)
+    try:
+        item.fact_check = verify_issue(
+            client,
+            item.issue,
+            window_start=item.window_start,
+            window_end=item.window_end,
+            now=item.created_at,
+        )
+    except anthropic.AuthenticationError:
+        raise
+    except (FactCheckError, anthropic.APIError) as exc:
+        item.errors.append(f"팩트 확인을 마치지 못했습니다: {exc}")
+        return
+    print(*factcheck.describe(item.fact_check), sep="\n")
+    if item.fact_check.errors:
+        item.errors += item.fact_check.errors
+        return
+
+    print("[collect] 대본 쓰는 중", file=sys.stderr)
+    try:
+        item.script = write_script(client, item.issue, item.fact_check, now=item.created_at)
+    except anthropic.AuthenticationError:
+        raise
+    except (ScriptError, anthropic.APIError) as exc:
+        item.errors.append(f"대본을 만들지 못했습니다: {exc}")
+        return
+    print(*script.describe(item.script), sep="\n")
+
+
+def _register(notion: NotionClient, item: ShortsItem) -> None:
+    """항목을 Notion에 `검수대기`로 등록하고 결과를 item에 적는다."""
+    try:
+        page = register(notion, item)
+    except NotionError as exc:
+        item.notion_error = str(exc)
+    else:
+        item.notion_url, item.notion_error = page.url, None
+
+
+def _item_result(item: ShortsItem, path: Path) -> list[str]:
+    lines = [f"결과 저장: {_display_path(path)}"]
+    if item.notion_url:
+        lines.append(f"Notion 등록(검수대기): {item.notion_url}")
+    if item.notion_error:
+        lines.append(
+            f"Notion 등록 실패: {item.notion_error} "
+            f"(`social-links register {_display_path(path)}`로 다시 등록할 수 있습니다)"
+        )
+    lines += [f"등록 안 함: {error}" for error in item.errors]
+    return lines
+
+
+def _collect_summary(
+    selection: IssueSelection, items: Sequence[ShortsItem], selected_now: bool, no_notion: bool
+) -> list[str]:
+    usage = sum((item.usage for item in items), TokenUsage())
+    if selected_now:
+        usage += TokenUsage(
+            input_tokens=selection.input_tokens, output_tokens=selection.output_tokens
+        )
+    registered = sum(1 for item in items if item.notion_url)
+    ready = sum(1 for item in items if item.ready)
+    target = "Notion 없이 결과만 저장" if no_notion else f"Notion 등록 {registered}건"
+    return [
+        f"[collect] 끝: 이슈 {len(items)}건 중 대본 {ready}건, {target}",
+        f"[collect] Claude 사용량 합계: {usage.describe()}",
+    ]
+
+
+def _claude_failure(exc: anthropic.AnthropicError) -> str:
+    if isinstance(exc, anthropic.CredentialsError):
+        return (
+            "Claude API 로그인 정보가 없습니다. 터미널에서 `ant auth login`을 실행하거나 "
+            ".env에 ANTHROPIC_API_KEY를 넣어 주세요."
+        )
+    if isinstance(exc, anthropic.AuthenticationError):
+        return (
+            "Claude API 인증에 실패했습니다. `ant auth login`으로 다시 로그인하거나 "
+            ".env의 ANTHROPIC_API_KEY를 확인해 주세요."
+        )
+    return f"Claude API 호출이 실패했습니다: {exc}"
 
 
 def run_poll(args: argparse.Namespace) -> int:
@@ -55,6 +278,7 @@ def run_news(args: argparse.Namespace) -> int:
 
 def run_issues(args: argparse.Namespace) -> int:
     settings = get_settings()
+    now = datetime.now(KST)
     if args.candidates is None:
         collected = _collect_news(settings)
         if collected is None:
@@ -71,35 +295,114 @@ def run_issues(args: argparse.Namespace) -> int:
             print(f"[issues] 뉴스 후보 파일을 읽지 못했습니다: {exc}", file=sys.stderr)
             return 1
 
+    recent, recent_note = _recent_topics_for_issues(settings, now)
     lineups = make_lineups(settings.domestic_video_count, settings.us_stock_video_count)
     print(f"[issues] Claude({MODEL})로 이슈를 고릅니다. 몇 분 걸릴 수 있습니다.", file=sys.stderr)
     try:
-        selection = select_issues(make_client(settings), batch, lineups, now=datetime.now(KST))
-    except anthropic.CredentialsError:
-        print(
-            "[issues] Claude API 로그인 정보가 없습니다. 터미널에서 `ant auth login`을 실행하거나 "
-            ".env에 ANTHROPIC_API_KEY를 넣어 주세요.",
-            file=sys.stderr,
+        selection = select_issues(
+            make_client(settings), batch, lineups, now=now, recent_topics=recent
         )
+    except anthropic.AnthropicError as exc:
+        print(f"[issues] {_claude_failure(exc)}", file=sys.stderr)
         return 1
-    except anthropic.AuthenticationError:
-        print(
-            "[issues] Claude API 인증에 실패했습니다. `ant auth login`으로 다시 로그인하거나 "
-            ".env의 ANTHROPIC_API_KEY를 확인해 주세요.",
-            file=sys.stderr,
-        )
-        return 1
-    except (anthropic.AnthropicError, SelectionError) as exc:
+    except SelectionError as exc:
         print(f"[issues] 이슈를 고르지 못했습니다: {exc}", file=sys.stderr)
         return 1
 
     path = save_selection(selection, OUTPUT_DIR / "issues")
-    lines = [
-        *describe(selection, lineups),
-        "최근 7일 주제 제외: Notion 연결 전이라 아직 확인하지 않습니다.",
-        f"저장 위치: {_display_path(path)}",
-    ]
-    print("\n".join(lines))
+    print(*describe(selection, lineups), recent_note, f"저장 위치: {_display_path(path)}", sep="\n")
+    return 0
+
+
+def _recent_topics_for_issues(settings: Settings, now: datetime) -> tuple[list[str], str]:
+    """issues 명령은 결과를 보기 위한 것이라 Notion을 못 읽어도 멈추지 않고 이유만 알린다."""
+    if settings.notion_token is None:
+        return [], "최근 7일 주제: NOTION_TOKEN이 없어 확인하지 않았습니다."
+    with NotionClient(
+        settings.notion_token.get_secret_value(), settings.notion_data_source_id
+    ) as notion:
+        try:
+            recent = recent_topics(notion, now=now)
+        except NotionError as exc:
+            return [], f"최근 7일 주제: Notion을 읽지 못해 확인하지 않았습니다. {exc}"
+    return recent, f"최근 7일 주제: Notion에 등록된 {len(recent)}건을 피했습니다."
+
+
+def run_register(args: argparse.Namespace) -> int:
+    settings = get_settings()
+    if settings.notion_token is None:
+        print(f"[register] {NOTION_SETUP}", file=sys.stderr)
+        return 1
+    failed = 0
+    with NotionClient(
+        settings.notion_token.get_secret_value(), settings.notion_data_source_id
+    ) as notion:
+        for path in args.items:
+            try:
+                item = ShortsItem.model_validate_json(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                print(f"[register] 항목 파일을 읽지 못했습니다: {path}: {exc}", file=sys.stderr)
+                failed += 1
+                continue
+            if item.notion_url:
+                print(f"[register] 이미 등록한 항목입니다: {item.notion_url}")
+                continue
+            if not item.ready:
+                print(f"[register] 등록할 수 없는 항목입니다: {'; '.join(item.errors)}")
+                failed += 1
+                continue
+            _register(notion, item)
+            path.write_text(item.model_dump_json(indent=2), encoding="utf-8")
+            if item.notion_error:
+                print(f"[register] Notion 등록 실패: {item.notion_error}", file=sys.stderr)
+                failed += 1
+            else:
+                print(f"[register] {item.label} Notion 등록(검수대기): {item.notion_url}")
+    return 1 if failed else 0
+
+
+def run_schedule(args: argparse.Namespace) -> int:
+    path = schedule.agent_path()
+    try:
+        if args.off:
+            removed = schedule.uninstall(path=path)
+            print(
+                "[schedule] 예약 실행을 해제했습니다."
+                if removed
+                else "[schedule] 등록된 예약 실행이 없습니다."
+            )
+            return 0
+        if args.at is not None:
+            hour, minute = schedule.parse_time(args.at)
+            log_path = OUTPUT_DIR / "logs" / "collect.log"
+            agent = schedule.build_agent(
+                hour=hour,
+                minute=minute,
+                uv=schedule.find_uv(),
+                project_root=PROJECT_ROOT,
+                log_path=log_path,
+                home=Path.home(),
+            )
+            schedule.install(agent, path=path)
+            print(
+                f"[schedule] 매일 {hour:02d}:{minute:02d}(이 Mac의 시각)에 collect를 실행합니다.\n"
+                f"설정 파일: {path}\n실행 기록: {_display_path(log_path)}"
+            )
+            return 0
+    except (ValueError, schedule.ScheduleError) as exc:
+        print(f"[schedule] {exc}", file=sys.stderr)
+        return 1
+
+    state = schedule.status(path=path)
+    if not state.installed:
+        print("[schedule] 등록된 예약 실행이 없습니다. `--at 07:00`처럼 시각을 주면 등록합니다.")
+        return 0
+    loaded = "켜짐" if state.loaded else "꺼짐 (launchd에 올라가 있지 않음)"
+    last = state.last_exit if state.last_exit is not None else "아직 실행 전"
+    print(
+        f"[schedule] 매일 {state.hour:02d}:{state.minute:02d} collect 실행 · 상태: {loaded} · "
+        f"마지막 종료 코드: {last}\n설정 파일: {path}"
+    )
     return 0
 
 
@@ -148,7 +451,23 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
 
     collect = commands.add_parser(
-        "collect", help="1~2단계: 이슈 선정, 대본 생성, Notion 등록 (매일 아침 1회)"
+        "collect", help="1~2단계: 이슈 선정, 팩트 확인, 대본 생성, Notion 등록 (매일 아침 1회)"
+    )
+    collect.add_argument(
+        "--issues",
+        type=Path,
+        metavar="파일",
+        help="이슈를 새로 고르지 않고 저장된 선정 결과(output/issues/의 JSON)로 이어서 만든다",
+    )
+    collect.add_argument(
+        "--lineup",
+        choices=list(LINEUP_NAMES),
+        help="이 편성만 만든다 (domestic: 국내 경제·부동산, us_stock: 미국 주식)",
+    )
+    collect.add_argument(
+        "--no-notion",
+        action="store_true",
+        help="Notion에 등록하지 않고 결과를 output/items/에만 저장한다",
     )
     collect.set_defaults(handler=run_collect)
 
@@ -170,6 +489,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="뉴스를 새로 모으지 않고 저장된 후보 파일(output/news/의 JSON)로 고른다",
     )
     issues.set_defaults(handler=run_issues)
+
+    register_items = commands.add_parser(
+        "register",
+        help="저장된 항목(output/items/의 JSON)을 Notion에 검수대기로 등록 (Claude 사용료 없음)",
+    )
+    register_items.add_argument("items", type=Path, nargs="+", metavar="파일")
+    register_items.set_defaults(handler=run_register)
+
+    plan = commands.add_parser(
+        "schedule", help="collect를 매일 정해진 시각에 실행하도록 Mac(launchd)에 등록·해제·확인"
+    )
+    when = plan.add_mutually_exclusive_group()
+    when.add_argument(
+        "--at", metavar="HH:MM", help="매일 이 시각에 실행하도록 등록한다 (예: 07:00)"
+    )
+    when.add_argument("--off", action="store_true", help="예약 실행을 해제한다")
+    plan.set_defaults(handler=run_schedule)
 
     return parser
 
