@@ -24,9 +24,11 @@
 ## 명령어
 
 - 준비: `brew install uv` (Python 3.14는 uv가 알아서 받는다)
+- Claude API 로그인: `brew install anthropics/tap/ant` 후 `ant auth login` (사람 없이 도는 예약 실행에는 `.env`의 `ANTHROPIC_API_KEY`)
 - 설치: `uv sync`
 - 실행: `uv run social-links collect` (1~2단계), `uv run social-links poll` (3~4단계)
 - 뉴스 후보만 모아 보기: `uv run social-links news` (결과는 `output/news/`에 저장)
+- 이슈 선정까지 해 보기: `uv run social-links issues` (뉴스를 새로 모으거나 `--candidates 파일`로 저장된 후보를 쓴다. 결과는 `output/issues/`에 저장되고 Claude API 사용료가 든다)
 - 테스트: `uv run pytest`
 - 포맷·린트: `uv run ruff format`, `uv run ruff check`
 

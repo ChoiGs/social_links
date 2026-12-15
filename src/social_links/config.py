@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     naver_client_secret: SecretStr | None = Field(
         default=None, description="네이버 검색 API Client Secret"
     )
+    anthropic_api_key: SecretStr | None = Field(
+        default=None, description="Claude API 키. 없으면 `ant auth login` 로그인 정보를 쓴다"
+    )
 
     @model_validator(mode="after")
     def _at_least_one_video(self) -> Self:

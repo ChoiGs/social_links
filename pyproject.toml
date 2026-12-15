@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "경제·부동산·미국 주식 이슈를 숏폼 영상으로 만들어 SNS에 발행하는 자동화 파이프라인"
 requires-python = ">=3.14"
 dependencies = [
+    "anthropic>=2.21.0",
     "httpx>=0.29.0",
     "pydantic-settings>=2.16.4",
 ]
