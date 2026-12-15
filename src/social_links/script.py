@@ -109,6 +109,7 @@ body2, cta 순서로 하나 이상씩 나온다.
 - 나레이션은 모든 장면을 합쳐 공백 포함 {NARRATION_MIN}~{NARRATION_MAX}자.
 - 자막(subtitles)은 장면마다 1~{SUBTITLE_LINES_MAX}줄, 한 줄은 공백 포함 {SUBTITLE_LINE_MAX}자 \
 이내. 나레이션의 핵심을 짧게 줄인 강조 문구다.
+- 자막과 나레이션에 한자를 쓰지 않는다.
 - image_prompt는 영어로, 장면에 맞는 배경 이미지나 차트를 묘사한다. 실존 인물의 얼굴, 회사 \
 로고, 글자와 숫자는 넣지 않는다.
 - title은 공백 포함 {TITLE_MAX}자 이내. 눈길을 끌되 과장하거나 사실과 다르게 쓰지 않는다.
@@ -246,6 +247,10 @@ def narration_length(scenes: Sequence[Scene]) -> int:
     return sum(len(scene.narration.strip()) for scene in scenes)
 
 
+# 기사에는 모양이 같은 호환용 한자(U+F900~FAFF)도 섞여 나온다.
+_HANJA = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]+")
+
+
 def check_scenes(scenes: Sequence[Scene]) -> list[str]:
     """장면 규칙을 검사해 어긋난 점을 돌려준다. 3단계 렌더링 전에도 다시 검사한다."""
     problems: list[str] = []
@@ -287,6 +292,11 @@ def check_scenes(scenes: Sequence[Scene]) -> list[str]:
                     f"{number}번 장면의 자막 '{line}'이 {len(line)}자입니다. "
                     f"한 줄 {SUBTITLE_LINE_MAX}자 이내여야 합니다."
                 )
+        hanja = dict.fromkeys(_HANJA.findall(" ".join([scene.narration, *scene.subtitles])))
+        if hanja:
+            problems.append(
+                f"{number}번 장면에 한자가 있습니다: {', '.join(hanja)}. 한글로 써야 합니다."
+            )
     return problems
 
 

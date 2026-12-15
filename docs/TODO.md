@@ -34,7 +34,8 @@
 
 ## 2주차: 3단계 (숏폼 영상 렌더링)
 
-- [ ] FFmpeg 설치와 자막용 한글 폰트 준비
+- [x] FFmpeg 설치 (`brew install ffmpeg-full`, 한글 ASS 자막을 입힌 1080×1920 MP4로 확인)
+- [x] 자막용 한글 폰트 준비 (Pretendard ExtraBold, `brew install font-pretendard`, 한글 자막을 입힌 1080×1920 영상으로 확인)
 - [ ] `제작승인` 감지(5~10분마다 조회)와 `렌더링중` 전환
 - [ ] `쇼츠대본_JSON` 파싱과 규칙 재검사
 - [ ] 한국어 음성 샘플 비교(ElevenLabs / Typecast) 후 음성 확정

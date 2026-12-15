@@ -23,7 +23,8 @@
 
 ## 명령어
 
-- 준비: `brew install uv` (Python 3.14는 uv가 알아서 받는다)
+- 준비: `brew install uv ffmpeg-full font-pretendard` (Python 3.14는 uv가 알아서 받는다. 일반 `ffmpeg` 패키지에는 ASS 자막에 필요한 libass가 없다)
+- 자막 폰트: `Pretendard ExtraBold`. FFmpeg에 `ass=자막.ass:fontsdir=$HOME/Library/Fonts`처럼 폰트 폴더를 꼭 지정한다 (지정하지 않으면 폰트를 못 찾고 오류 없이 다른 글꼴로 바뀐다)
 - Claude API 로그인: `brew install anthropics/tap/ant` 후 `ant auth login` (사람 없이 도는 예약 실행에는 `.env`의 `ANTHROPIC_API_KEY`)
 - 설치: `uv sync`
 - 실행: `uv run social-links collect` (1~2단계: 이슈 선정 → 팩트 확인 → 대본 → Notion `검수대기` 등록. Claude API 사용료가 든다), `uv run social-links poll` (3~4단계)

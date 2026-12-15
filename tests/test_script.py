@@ -89,6 +89,17 @@ def test_valid_draft_passes() -> None:
             },
             "자막이 4줄",
         ),
+        (
+            {
+                "scenes": [
+                    scene("hook", subtitles=["美 금리 인하"]) | {"narration": "\uf9e1" + "가" * 79},
+                    *[scene("body1")] * 2,
+                    scene("body2"),
+                    scene("cta"),
+                ]
+            },
+            "1번 장면에 한자가 있습니다: \uf9e1, 美",
+        ),
         ({"caption_lines": ["한 줄", "두 줄"]}, "캡션 요약은"),
         ({"source_line": "연합뉴스, 한국경제"}, "출처 표기는"),
         ({"source_line": "출처: "}, "출처 표기는"),
