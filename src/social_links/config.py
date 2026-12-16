@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 from zoneinfo import ZoneInfo
 
 from pydantic import Field, SecretStr, model_validator
@@ -63,6 +63,19 @@ class Settings(BaseSettings):
     )
     elevenlabs_voice_id: str = Field(
         default=ELEVENLABS_VOICE_ID, description="나레이션에 쓰는 ElevenLabs 음성의 Voice ID"
+    )
+    youtube_client_id: str | None = Field(
+        default=None, description="Google Cloud OAuth 클라이언트(데스크톱 앱)의 Client ID"
+    )
+    youtube_client_secret: SecretStr | None = Field(
+        default=None, description="같은 클라이언트의 Client secret"
+    )
+    youtube_refresh_token: SecretStr | None = Field(
+        default=None, description="YouTube 로그인 정보. `social-links youtube-login`이 채운다"
+    )
+    # 올린 영상은 되돌리기 어려워서, 게시를 시작할 때 운영자가 public으로 바꾸게 한다.
+    youtube_privacy: Literal["private", "unlisted", "public"] = Field(
+        default="private", description="YouTube에 올릴 때의 공개 상태"
     )
 
     @model_validator(mode="after")

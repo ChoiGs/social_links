@@ -14,7 +14,7 @@
 - [x] 수집 대상에 미국 주식 추가, 출처 표기 결정 (Notion `카테고리`에 `미국주식`, `출처표기` 속성 추가)
 - [x] 편성 변경: 하루 2편 (국내 경제·부동산 1편 + 미국 주식 1편, 설정 `DOMESTIC_VIDEO_COUNT`·`US_STOCK_VIDEO_COUNT`)
 - [ ] docs/SPEC.md의 나머지 "미정 사항" 결정
-- [ ] 사용할 서비스의 계정과 API 키 준비 (Claude API, Notion, 네이버 클라우드 플랫폼(NAVER API HUB), ElevenLabs, 업로드 서비스, YouTube·Instagram·TikTok 계정)
+- [ ] 사용할 서비스의 계정과 API 키 준비 (Claude API, Notion, 네이버 클라우드 플랫폼(NAVER API HUB), ElevenLabs, YouTube(Google Cloud)·Instagram(Meta 앱)·TikTok 계정)
 
 ## 1주차: 1~2단계 (이슈 수집·대본화, Notion 적재·검수)
 
@@ -42,15 +42,21 @@
 - [x] TTS 음성 합성 (장면별 `.mp3` + 타임스탬프, 긴 숫자는 한글로 바꿔 보내고 받아써서 검사)
 - [x] 카테고리별(경제·부동산·미국주식) 배경 이미지 준비와 Ken Burns 모션 (`assets/backgrounds/`에 6장씩)
 - [x] 자막 싱크를 맞춘 1080×1920 MP4 렌더링 (FFmpeg, ASS 자막)
-- [x] `영상URL` 기록과 `업로드중` 전환, 실패 시 `오류`와 에러 로그 기록 (`영상URL`은 보관 위치를 정할 때까지 이 Mac의 파일 주소)
+- [x] `영상URL` 기록과 `업로드중` 전환, 실패 시 `오류`와 에러 로그 기록 (`영상URL`은 이 Mac의 파일 주소)
 - [x] 운영자가 승인한 항목 1건으로 실제 확인 (2026-12-15, 55초 영상, Notion이 `file://` 주소도 받음)
-- [ ] `poll` 예약 켜기 (4단계를 만든 뒤. 그 전에 켜면 게시할 수 없는 영상에 크레딧을 쓴다)
+- [ ] `poll` 예약 켜기 (아래 첫 공개 게시를 확인한 뒤. 그 전에 켜면 게시할 수 없는 영상에 크레딧을 쓴다)
 
 ## 3주차: 4단계 (SNS 멀티 업로드)
 
+- [x] 업로드 방식 결정: YouTube·Instagram은 공식 API로 직접, TikTok은 당분간 손으로 (업로드 서비스 비교는 Notion 문서)
+- [x] YouTube 업로드 (`uv run social-links upload`, `poll`도 렌더링 뒤에 올림): 제목·설명 매핑, 게시 확인, 두 번 올리지 않기, `발행완료`·`오류` 전환
+- [x] YouTube 키 만들기(`.env.example` 참고)와 `uv run social-links youtube-login` (운영자, '경제뉴' 채널)
+- [x] 비공개로 1편 올려 확인 (2026-12-16, 12월 15일 시험 항목. 무료 요금제 음성이라 공개로 바꾸면 안 됨)
+- [ ] YouTube 로그인이 7일마다 풀리지 않게 하기 (지금 로그인은 2026-12-23까지. 방법은 docs/SPEC.md "미정 사항")
+- [ ] Instagram 계정 준비 (운영자): 비즈니스나 크리에이터 계정으로 전환, Facebook 페이지 연결, Meta 앱 만들기
+- [ ] Instagram 업로드: `캡션요약`·`출처표기`·`해시태그` 캡션, 게시물이 모두에게 보이는지 확인
 - [ ] ElevenLabs 유료 요금제로 바꾸고 `output/voice/` 비우기 (무료로 만든 음성은 게시할 수 없음)
-- [ ] 플랫폼별 메타데이터 매핑 (YouTube Shorts, Instagram Reels, TikTok, `출처표기` 포함)
-- [ ] 통합 업로드 API로 3개 플랫폼 동시 업로드 연결
-- [ ] 성공 시 `발행완료`, 실패 시 `오류`와 에러 로그 기록
-- [ ] 재실행 처리 (만든 영상 재사용, 이미 게시된 플랫폼 건너뛰기)와 멈춘 항목 감지
+- [ ] 첫 공개 게시: `.env`의 `YOUTUBE_PRIVACY=public`, 다른 사람에게도 보이는지 확인
+- [ ] TikTok 계정 준비와 손으로 올리기 시작 (운영자)
+- [ ] 재실행할 때 만든 영상 재사용, 멈춘 항목 감지 (이미 게시된 플랫폼 건너뛰기는 YouTube에 적용함)
 - [ ] 전체 워크플로우 무인 테스트

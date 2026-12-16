@@ -2,7 +2,9 @@
 
 - collect: 1~2단계. 이슈를 골라 팩트를 확인하고 대본을 만들어 Notion에 `검수대기`로 등록한다.
   매일 아침 1회.
-- poll: 3단계. `제작승인` 항목을 찾아 영상을 만든다. 5~10분마다. (4단계 업로드는 아직 없다)
+- poll: 3~4단계. `제작승인` 항목을 찾아 영상을 만들고 YouTube에 올린다. 5~10분마다.
+- upload: 4단계만 실행한다. 영상을 만들어 둔 `업로드중` 항목을 YouTube에 올린다.
+- youtube-login: 올릴 YouTube 채널에 로그인한다. 처음 한 번, 로그인이 만료되면 다시.
 - news: 1단계 중 뉴스 후보 수집만 따로 실행해 결과를 확인한다.
 - issues: 1단계 중 뉴스 후보 수집과 이슈 선정까지 실행해 결과를 확인한다.
 - register: 저장된 항목(output/items/)을 Notion에 등록한다. Notion 등록만 실패했을 때 쓴다.
@@ -10,9 +12,11 @@
 """
 
 import argparse
+import fcntl
 import sys
 import traceback
-from collections.abc import Sequence
+import webbrowser
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -20,8 +24,9 @@ from typing import Any
 
 import anthropic
 import httpx
+from dotenv import set_key
 
-from social_links import factcheck, schedule, script
+from social_links import factcheck, schedule, script, youtube
 from social_links.claude import MODEL, TokenUsage, make_client
 from social_links.config import KST, OUTPUT_DIR, PROJECT_ROOT, Settings, get_settings
 from social_links.factcheck import FactCheckError, verify_issue
@@ -36,21 +41,34 @@ from social_links.issues.selection import (
     save_selection,
     select_issues,
 )
-from social_links.items import STATUS_APPROVED, ShortsItem, recent_topics, register, save_item
+from social_links.items import (
+    STATUS_APPROVED,
+    STATUS_UPLOADING,
+    ShortsItem,
+    recent_topics,
+    register,
+    save_item,
+)
 from social_links.news.candidates import CandidateBatch, collect_candidates, save_batch, summarize
 from social_links.news.keywords import CATEGORY_KEYWORDS
 from social_links.news.naver import NaverApiError, NaverNewsClient
-from social_links.notion import NotionClient, NotionError
-from social_links.poll import make_video, produce
+from social_links.notion import NotionClient, NotionError, NotionPage
+from social_links.poll import make_video, produce, publish
 from social_links.script import ScriptError, write_script
 from social_links.speech import SpeechError, speak
 from social_links.video import VideoError
+from social_links.youtube import YouTubeError, publish_short
 
 NOTION_SETUP = (
     "Notion 토큰이 없습니다. DB가 있는 워크스페이스의 https://app.notion.com/developers/connections "
     "에서 연결을 만들고(API token), Content access에서 `경제_부동산_쇼츠_파이프라인` DB에 접근 "
     "권한을 준 뒤 토큰을 .env의 NOTION_TOKEN에 넣어 주세요. Notion 없이 결과만 보려면 "
     "--no-notion을 붙입니다."
+)
+YOUTUBE_SETUP = (
+    "YouTube에 연결하지 않았습니다. .env.example의 YouTube 설명대로 키를 만들어 .env의 "
+    "YOUTUBE_CLIENT_ID와 YOUTUBE_CLIENT_SECRET에 넣고 `uv run social-links youtube-login`을 "
+    "실행해 주세요."
 )
 
 
@@ -280,7 +298,6 @@ def run_poll(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
-    failed = 0
     with (
         NotionClient(
             settings.notion_token.get_secret_value(), settings.notion_data_source_id
@@ -289,26 +306,127 @@ def run_poll(args: argparse.Namespace) -> int:
     ):
         key, voice_id = settings.elevenlabs_api_key.get_secret_value(), settings.elevenlabs_voice_id
         make = partial(make_video, speak=partial(speak, http, key, voice_id), voice_id=voice_id)
+
+        def render(page: NotionPage) -> str:
+            video = produce(notion, page.id, make)
+            if video is None:
+                return "승인이 취소됐습니다"
+            return f"영상을 만들었습니다: {_display_path(video)}"
+
+        done = _for_each(notion, STATUS_APPROVED, "poll", render)
+        if _youtube_keys(settings) is None:
+            print("[poll] YouTube에 연결하지 않아 올리지 않습니다. 영상은 `업로드중`에 남습니다.")
+        else:
+            done = _upload(settings, notion, http) and done
+    return 0 if done else 1
+
+
+def run_upload(args: argparse.Namespace) -> int:
+    settings = get_settings()
+    if settings.notion_token is None:
+        print(f"[upload] {NOTION_SETUP}", file=sys.stderr)
+        return 1
+    if _youtube_keys(settings) is None:
+        print(f"[upload] {YOUTUBE_SETUP}", file=sys.stderr)
+        return 1
+    with (
+        NotionClient(
+            settings.notion_token.get_secret_value(), settings.notion_data_source_id
+        ) as notion,
+        httpx.Client(timeout=120) as http,
+    ):
+        return 0 if _upload(settings, notion, http) else 1
+
+
+def _upload(settings: Settings, notion: NotionClient, http: httpx.Client) -> bool:
+    """`업로드중` 항목을 YouTube에 올린다. 모두 성공하면 True."""
+    keys = _youtube_keys(settings)
+    assert keys is not None
+    folder = OUTPUT_DIR / "uploads"
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / "lock").open("w") as lock:
+        # 예약 실행과 손으로 실행한 명령이 겹쳐도 같은 영상을 두 번 올리지 않게 차례로 실행한다.
+        fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            pages = notion.pages_with_status(STATUS_APPROVED)
-        except NotionError as exc:
-            print(f"[poll] {exc}", file=sys.stderr)
+            token = youtube.access_token(http, *keys)
+        except YouTubeError as exc:
+            # 로그인 문제는 항목 탓이 아니라서 `업로드중`으로 두고, 다음 실행 때 이어서 올린다.
+            print(f"[upload] {exc}", file=sys.stderr)
+            return False
+        post = partial(publish_short, http=http, token=token, privacy=settings.youtube_privacy)
+
+        def send(page: NotionPage) -> str:
+            posted = publish(notion, page.id, post)
+            return f"올렸습니다: {posted}" if posted else "`업로드중`이 아니게 되어 건너뜁니다"
+
+        return _for_each(notion, STATUS_UPLOADING, "upload", send)
+
+
+def _for_each(
+    notion: NotionClient, status: str, command: str, work: Callable[[NotionPage], str]
+) -> bool:
+    """진행상태가 status인 항목마다 work를 실행하고 결과를 출력한다. 모두 성공하면 True.
+
+    한 항목이 실패해도 나머지를 계속한다.
+    """
+    try:
+        pages = notion.pages_with_status(status)
+    except NotionError as exc:
+        print(f"[{command}] {exc}", file=sys.stderr)
+        return False
+    print(f"[{command}] {datetime.now(KST):%Y-%m-%d %H:%M} {status} {len(pages)}건")
+    failed = 0
+    for page in pages:
+        try:
+            result = work(page)
+        except Exception as exc:
+            if not isinstance(exc, SpeechError | VideoError | ScriptError | YouTubeError):
+                traceback.print_exc()
+            print(f"[{command}] 실패: {page.title}: {exc}", file=sys.stderr)
+            failed += 1
+            continue
+        print(f"[{command}] {page.title}: {result}")
+    return not failed
+
+
+def _youtube_keys(settings: Settings) -> tuple[str, str, str] | None:
+    """Client ID, Client secret, 로그인 정보. 하나라도 없으면 None."""
+    client_id, secret = settings.youtube_client_id, settings.youtube_client_secret
+    refresh_token = settings.youtube_refresh_token
+    if client_id is None or secret is None or refresh_token is None:
+        return None
+    return client_id, secret.get_secret_value(), refresh_token.get_secret_value()
+
+
+def run_youtube_login(args: argparse.Namespace) -> int:
+    settings = get_settings()
+    client_id, secret = settings.youtube_client_id, settings.youtube_client_secret
+    if client_id is None or secret is None:
+        print(f"[youtube-login] {YOUTUBE_SETUP}", file=sys.stderr)
+        return 1
+
+    def open_browser(url: str) -> None:
+        print(
+            "[youtube-login] 브라우저에서 채널을 가진 Google 계정으로 로그인하고 권한 두 가지를 "
+            f"허용해 주세요. 브라우저가 열리지 않으면 이 Mac의 브라우저에서 이 주소를 여세요:\n{url}",
+            flush=True,
+        )
+        webbrowser.open(url)
+
+    with httpx.Client(timeout=30) as http:
+        try:
+            tokens = youtube.login(http, client_id, secret.get_secret_value(), open_browser)
+            channel = youtube.channel_name(http, tokens["access_token"])
+        except YouTubeError as exc:
+            print(f"[youtube-login] {exc}", file=sys.stderr)
             return 1
-        print(f"[poll] {datetime.now(KST):%Y-%m-%d %H:%M} 제작승인 {len(pages)}건")
-        for page in pages:
-            try:
-                video = produce(notion, page.id, make)
-            except Exception as exc:  # 한 항목이 실패해도 나머지를 만든다
-                if not isinstance(exc, SpeechError | VideoError | ScriptError):
-                    traceback.print_exc()
-                print(f"[poll] 실패: {page.title}: {exc}", file=sys.stderr)
-                failed += 1
-                continue
-            result = (
-                f"영상을 만들었습니다: {_display_path(video)}" if video else "승인이 취소됐습니다"
-            )
-            print(f"[poll] {page.title}: {result}")
-    return 1 if failed else 0
+    set_key(PROJECT_ROOT / ".env", "YOUTUBE_REFRESH_TOKEN", tokens["refresh_token"])
+    privacy = youtube.PRIVACY_NAMES[settings.youtube_privacy]
+    print(
+        f"[youtube-login] '{channel}' 채널에 연결했습니다. 로그인 정보는 .env에 저장했습니다.\n"
+        f"[youtube-login] 지금은 영상을 '{privacy}' 상태로 올립니다 (.env의 YOUTUBE_PRIVACY)."
+    )
+    return 0
 
 
 def run_news(args: argparse.Namespace) -> int:
@@ -524,8 +642,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     collect.set_defaults(handler=run_collect)
 
-    poll = commands.add_parser("poll", help="3단계: 제작승인 항목을 영상으로 만든다 (5~10분마다)")
+    poll = commands.add_parser(
+        "poll", help="3~4단계: 제작승인 항목을 영상으로 만들어 YouTube에 올린다 (5~10분마다)"
+    )
     poll.set_defaults(handler=run_poll)
+
+    upload = commands.add_parser(
+        "upload", help="4단계: 영상을 만들어 둔 업로드중 항목을 YouTube에 올린다"
+    )
+    upload.set_defaults(handler=run_upload)
+
+    youtube_login = commands.add_parser(
+        "youtube-login", help="올릴 YouTube 채널에 로그인하고 로그인 정보를 .env에 저장한다"
+    )
+    youtube_login.set_defaults(handler=run_youtube_login)
 
     news = commands.add_parser(
         "news", help="뉴스 후보만 모아 output/news/에 저장 (네이버 뉴스 검색 API)"
@@ -560,7 +690,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         choices=range(5, 11),
         metavar="분",
-        help="poll을 몇 분마다 실행한다 (5~10). 승인한 항목으로 영상을 만들기 시작한다",
+        help="poll을 몇 분마다 실행한다 (5~10). 승인한 항목을 영상으로 만들어 올리기 시작한다",
     )
     when.add_argument("--off", action="store_true", help="두 예약 실행을 모두 해제한다")
     plan.set_defaults(handler=run_schedule)

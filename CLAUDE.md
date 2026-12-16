@@ -1,6 +1,6 @@
 # social_links
 
-매일 국내 경제·부동산 이슈 1건과 미국 주식 이슈 1건을 Claude로 골라 요약해 Notion DB에 쌓고, 운영자가 승인한 대본을 60초 이내 9:16 숏폼 영상으로 렌더링해 YouTube Shorts, Instagram Reels, TikTok에 동시 발행하는 자동화 파이프라인.
+매일 국내 경제·부동산 이슈 1건과 미국 주식 이슈 1건을 Claude로 골라 요약해 Notion DB에 쌓고, 운영자가 승인한 대본을 60초 이내 9:16 숏폼 영상으로 렌더링해 YouTube Shorts와 Instagram Reels에 발행하는 자동화 파이프라인. TikTok에는 당분간 운영자가 손으로 올린다.
 
 ## 문서
 
@@ -17,7 +17,7 @@
 - 데이터·상태 관리: Notion API (승인 여부는 5~10분마다 조회)
 - 음성: ElevenLabs (긴 숫자는 한글로 바꿔 보내고, 만든 음성을 Mac 음성 인식으로 받아써 숫자를 검사)
 - 영상: 로컬 FFmpeg, 자막은 ASS, 배경은 카테고리별로 준비한 이미지(`assets/backgrounds/`)
-- 업로드: 통합 업로드 API (Ayrshare 또는 Blotato, 선택 예정)
+- 업로드: YouTube Data API와 Instagram API를 직접 사용 (Instagram은 아직 만들지 않음), TikTok은 손으로
 
 각 단계는 명령줄에서 따로 실행할 수 있는 스크립트로 만든다. 나중에 GitHub Actions 같은 클라우드 예약 실행으로 옮기기 쉽게 하기 위해서다.
 
@@ -27,10 +27,12 @@
 - 자막 폰트: `Pretendard ExtraBold`. FFmpeg에 `ass=자막.ass:fontsdir=$HOME/Library/Fonts`처럼 폰트 폴더를 꼭 지정한다 (지정하지 않으면 폰트를 못 찾고 오류 없이 다른 글꼴로 바뀐다)
 - Claude API 로그인: `brew install anthropics/tap/ant` 후 `ant auth login` (사람 없이 도는 예약 실행에는 `.env`의 `ANTHROPIC_API_KEY`)
 - 설치: `uv sync`
-- 실행: `uv run social-links collect` (1~2단계: 이슈 선정 → 팩트 확인 → 대본 → Notion `검수대기` 등록. Claude API 사용료가 든다), `uv run social-links poll` (3단계: `제작승인` 항목을 영상으로 만들어 `output/videos/`에 저장. ElevenLabs 크레딧이 든다. 4단계 업로드는 아직 없다)
+- 실행: `uv run social-links collect` (1~2단계: 이슈 선정 → 팩트 확인 → 대본 → Notion `검수대기` 등록. Claude API 사용료가 든다), `uv run social-links poll` (3~4단계: `제작승인` 항목을 영상으로 만들어 `output/videos/`에 저장하고 YouTube에 올린다. ElevenLabs 크레딧이 든다)
   - `collect --issues 파일`: 이슈를 새로 고르지 않고 저장된 선정 결과(`output/issues/`)로 이어서 만든다
   - `collect --lineup domestic` 또는 `us_stock`: 한 편성만 만든다 (예: `반려` 뒤 다시 만들 때)
   - `collect --no-notion`: Notion에 등록하지 않고 결과를 `output/items/`에만 저장한다
+- 업로드만 하기: `uv run social-links upload` (4단계: 영상을 만들어 둔 `업로드중` 항목을 YouTube에 올린다). YouTube에 로그인한 뒤에는 `poll`과 `upload`가 실제로 영상을 올리므로 실행 전에 확인을 받는다
+- YouTube 로그인: `.env`의 `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`(만드는 방법은 `.env.example`)을 채우고 `uv run social-links youtube-login`. 공개 상태는 `YOUTUBE_PRIVACY` (기본값 비공개)
 - Notion 등록만 다시 하기: `uv run social-links register output/items/파일` (Claude API를 다시 부르지 않는다)
 - 예약 실행: `uv run social-links schedule --at 07:00` (매일 collect 실행 등록·시각 변경), `schedule --poll 10` (10분마다 poll 실행), `schedule --off` (둘 다 해제), `schedule` (상태 보기). 실행 기록은 `output/logs/collect.log`, `output/logs/poll.log`
 - Notion 토큰: `.env`의 `NOTION_TOKEN` (만드는 방법은 `.env.example`)

@@ -5,9 +5,11 @@ from typing import Any
 import pytest
 from samples import NOW, scene
 
+from social_links import poll
 from social_links.notion import NotionPage
-from social_links.poll import produce
+from social_links.poll import produce, publish
 from social_links.script import Scene, ScriptError
+from social_links.video import VideoError
 
 SCENES = [scene("hook"), scene("body1"), scene("body1"), scene("body2"), scene("cta")]
 
@@ -82,3 +84,45 @@ def test_script_is_checked_again_before_rendering() -> None:
     unreadable.values["쇼츠대본_JSON"] = '{"version": 1, "scenes": ['
     with pytest.raises(ScriptError, match="따옴표나 쉼표"):
         produce(unreadable, "p", no_video)  # type: ignore[arg-type]
+
+
+def no_upload(page: NotionPage, video: Path) -> tuple[str, str]:
+    raise AssertionError("올리면 안 됩니다.")
+
+
+@pytest.fixture
+def rendered(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """만들어 둔 영상 파일."""
+    monkeypatch.setattr(poll, "OUTPUT_DIR", tmp_path)
+    video = tmp_path / "videos" / "20261215-p.mp4"
+    video.parent.mkdir()
+    video.touch()
+    return video
+
+
+def test_rendered_item_is_published(rendered: Path) -> None:
+    notion = FakeNotion(status="업로드중")
+
+    def upload(page: NotionPage, video: Path) -> tuple[str, str]:
+        assert video == rendered
+        return "YouTube(공개)", "https://www.youtube.com/shorts/a_b"
+
+    posted = publish(notion, "p", upload)  # type: ignore[arg-type]
+    assert posted == "YouTube(공개) https://www.youtube.com/shorts/a_b"
+    assert notion.statuses == ["발행완료"]
+    assert "- [YouTube(공개)](https://www.youtube.com/shorts/a_b)" in notion.notes[0]
+
+
+@pytest.mark.parametrize("status", ["검수대기", "제작승인", "반려", "발행완료"])
+def test_only_rendered_items_are_published(rendered: Path, status: str) -> None:
+    notion = FakeNotion(status=status)
+    assert publish(notion, "p", no_upload) is None  # type: ignore[arg-type]
+    assert notion.statuses == []
+
+
+def test_missing_video_is_an_error(rendered: Path) -> None:
+    rendered.unlink()
+    notion = FakeNotion(status="업로드중")
+    with pytest.raises(VideoError, match="영상 파일이 없습니다"):
+        publish(notion, "p", no_upload)  # type: ignore[arg-type]
+    assert notion.statuses == ["오류"]

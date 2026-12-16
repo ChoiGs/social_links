@@ -28,6 +28,7 @@ STATUS_REVIEW = "검수대기"
 STATUS_APPROVED = "제작승인"
 STATUS_RENDERING = "렌더링중"
 STATUS_UPLOADING = "업로드중"
+STATUS_PUBLISHED = "발행완료"
 STATUS_ERROR = "오류"
 # 이슈 선정에서 피할 최근 주제의 기간 (docs/SPEC.md 4.1 수집 방법 2)
 RECENT_DAYS = 7

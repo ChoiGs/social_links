@@ -2,6 +2,7 @@ import json
 from datetime import datetime, timedelta
 from email.utils import format_datetime
 from pathlib import Path
+from typing import Any
 
 import anthropic
 import httpx
@@ -39,6 +40,7 @@ from social_links.news.naver import NaverNewsClient
 from social_links.notion import NotionClient, NotionPage
 from social_links.schedule import ScheduleStatus
 from social_links.video import VideoError
+from social_links.youtube import YouTubeError
 
 
 def test_help_lists_commands(capsys: pytest.CaptureFixture[str]) -> None:
@@ -46,7 +48,16 @@ def test_help_lists_commands(capsys: pytest.CaptureFixture[str]) -> None:
         main(["--help"])
     assert exit_info.value.code == 0
     output = capsys.readouterr().out
-    for command in ("collect", "poll", "news", "issues", "register", "schedule"):
+    for command in (
+        "collect",
+        "poll",
+        "upload",
+        "youtube-login",
+        "news",
+        "issues",
+        "register",
+        "schedule",
+    ):
         assert command in output
 
 
@@ -69,6 +80,10 @@ def use_settings(monkeypatch: pytest.MonkeyPatch, **env: str) -> None:
         "NOTION_DATA_SOURCE_ID",
         "ELEVENLABS_API_KEY",
         "ELEVENLABS_VOICE_ID",
+        "YOUTUBE_CLIENT_ID",
+        "YOUTUBE_CLIENT_SECRET",
+        "YOUTUBE_REFRESH_TOKEN",
+        "YOUTUBE_PRIVACY",
     )
     for name in names:
         monkeypatch.delenv(name, raising=False)
@@ -452,3 +467,86 @@ def test_poll_continues_after_failed_item(
     assert output.err == "[poll] 실패: 실패: 배경 이미지가 없습니다.\n"
     assert "취소: 승인이 취소됐습니다" in output.out
     assert "성공: 영상을 만들었습니다: a.mp4" in output.out
+    assert "YouTube에 연결하지 않아 올리지 않습니다" in output.out
+
+
+YOUTUBE_KEYS = {
+    "YOUTUBE_CLIENT_ID": "client",
+    "YOUTUBE_CLIENT_SECRET": "client-secret",
+    "YOUTUBE_REFRESH_TOKEN": "refresh-secret",
+}
+
+
+def test_upload_without_login_explains_setup(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    use_settings(monkeypatch, NOTION_TOKEN="notion-secret", YOUTUBE_CLIENT_ID="client")
+    requests = fake_notion(monkeypatch)
+
+    assert main(["upload"]) == 1
+    assert "youtube-login" in capsys.readouterr().err
+    assert requests == []
+
+
+def test_poll_renders_then_uploads(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    use_settings(monkeypatch, NOTION_TOKEN="n", ELEVENLABS_API_KEY="v", **YOUTUBE_KEYS)
+    monkeypatch.setattr(cli, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(
+        NotionClient,
+        "pages_with_status",
+        lambda self, status: [NotionPage(id=status, url="", title=status, created_at=NOW)],
+    )
+    monkeypatch.setattr(cli, "produce", lambda notion, page_id, make: Path("a.mp4"))
+    monkeypatch.setattr(cli.youtube, "access_token", lambda http, *keys: "token")
+    privacy: list[str] = []
+
+    def fake_publish(notion: NotionClient, page_id: str, post: Any) -> str:
+        privacy.append(post.keywords["privacy"])
+        return "YouTube(비공개) https://www.youtube.com/shorts/v"
+
+    monkeypatch.setattr(cli, "publish", fake_publish)
+
+    assert main(["poll"]) == 0
+    output = capsys.readouterr().out
+    assert "[poll] 제작승인: 영상을 만들었습니다" in output
+    assert "[upload] 업로드중: 올렸습니다: YouTube(비공개)" in output
+    assert privacy == ["private"]  # .env에서 바꾸기 전에는 공개하지 않는다
+
+
+def test_upload_leaves_items_alone_when_login_expired(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    use_settings(monkeypatch, NOTION_TOKEN="notion-secret", **YOUTUBE_KEYS)
+    monkeypatch.setattr(cli, "OUTPUT_DIR", tmp_path)
+    requests = fake_notion(monkeypatch)
+
+    def expired(http: httpx.Client, *keys: str) -> str:
+        raise YouTubeError("로그인이 만료되거나 취소됐습니다.")
+
+    monkeypatch.setattr(cli.youtube, "access_token", expired)
+
+    assert main(["upload"]) == 1
+    assert "로그인이 만료" in capsys.readouterr().err
+    assert requests == []
+
+
+def test_youtube_login_saves_token_without_printing_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    use_settings(monkeypatch, YOUTUBE_CLIENT_ID="client", YOUTUBE_CLIENT_SECRET="client-secret")
+    monkeypatch.setattr(cli, "PROJECT_ROOT", tmp_path)
+    env_file = tmp_path / ".env"
+    env_file.write_text("# 설명\nNOTION_TOKEN=keep\nYOUTUBE_REFRESH_TOKEN=\n", encoding="utf-8")
+    tokens = {"access_token": "access", "refresh_token": "1//refresh-secret"}
+    monkeypatch.setattr(cli.youtube, "login", lambda http, *args: tokens)
+    monkeypatch.setattr(cli.youtube, "channel_name", lambda http, token: "경제 채널")
+
+    assert main(["youtube-login"]) == 0
+    output = capsys.readouterr()
+    assert "'경제 채널' 채널에 연결했습니다" in output.out
+    assert "refresh-secret" not in output.out + output.err
+    assert env_file.read_text(encoding="utf-8").startswith("# 설명\nNOTION_TOKEN=keep\n")
+    saved = Settings(_env_file=env_file).youtube_refresh_token
+    assert saved is not None and saved.get_secret_value() == "1//refresh-secret"
