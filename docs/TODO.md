@@ -50,9 +50,9 @@
 
 - [x] 업로드 방식 결정: YouTube·Instagram은 공식 API로 직접, TikTok은 당분간 손으로 (업로드 서비스 비교는 Notion 문서)
 - [x] YouTube 업로드 (`uv run social-links upload`, `poll`도 렌더링 뒤에 올림): 제목·설명 매핑, 게시 확인, 두 번 올리지 않기, `발행완료`·`오류` 전환
-- [x] YouTube 키 만들기(`.env.example` 참고)와 `uv run social-links youtube-login` (운영자, '경제뉴' 채널)
+- [x] YouTube 키 만들기(`.env.example` 참고)와 `uv run social-links youtube-login` (운영자, 쇼츠 전용 계정의 @데일뉴 채널)
 - [x] 비공개로 1편 올려 확인 (2026-12-16, 12월 15일 시험 항목. 무료 요금제 음성이라 공개로 바꾸면 안 됨)
-- [ ] YouTube 로그인이 7일마다 풀리지 않게 하기 (지금 로그인은 2026-12-23까지. 방법은 docs/SPEC.md "미정 사항")
+- [x] YouTube 로그인이 7일마다 풀리지 않게 하기 (쇼츠 전용 Google 계정의 기본 채널과 개인 모드 키)
 - [ ] Instagram 계정 준비 (운영자): 비즈니스나 크리에이터 계정으로 전환, Facebook 페이지 연결, Meta 앱 만들기
 - [ ] Instagram 업로드: `캡션요약`·`출처표기`·`해시태그` 캡션, 게시물이 모두에게 보이는지 확인
 - [ ] ElevenLabs 유료 요금제로 바꾸고 `output/voice/` 비우기 (무료로 만든 음성은 게시할 수 없음)
