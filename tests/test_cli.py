@@ -463,13 +463,29 @@ def test_poll_continues_after_failed_item(
         return None if page_id == "취소" else Path("a.mp4")
 
     monkeypatch.setattr(cli, "produce", fake_produce)
+    monkeypatch.setattr(cli, "stop_stuck", lambda notion: [])
 
     assert main(["poll"]) == 1
     output = capsys.readouterr()
     assert output.err == "[poll] 실패: 실패: 배경 이미지가 없습니다.\n"
     assert "취소: 승인이 취소됐습니다" in output.out
-    assert "성공: 영상을 만들었습니다: a.mp4" in output.out
+    assert "성공: 영상을 준비했습니다: a.mp4" in output.out
     assert "YouTube에 연결하지 않아 올리지 않습니다" in output.out
+
+
+def test_poll_stops_stuck_items_after_trying_to_upload(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    keys = YOUTUBE_KEYS | {"NOTION_TOKEN": "n", "ELEVENLABS_API_KEY": "v"}
+    use_settings(monkeypatch, **keys)
+    monkeypatch.setattr(NotionClient, "pages_with_status", lambda self, status: [])
+    steps: list[str] = []
+    monkeypatch.setattr(cli, "_upload", lambda *args: steps.append("올리기") or True)
+    monkeypatch.setattr(cli, "stop_stuck", lambda notion: steps.append("확인") or ["멈춘 항목"])
+
+    assert main(["poll"]) == 1
+    assert steps == ["올리기", "확인"]  # 이어서 올릴 수 있는 항목을 먼저 올린다
+    assert "`오류`로 바꿨습니다: 멈춘 항목" in capsys.readouterr().err
 
 
 YOUTUBE_KEYS = {
@@ -510,10 +526,11 @@ def test_poll_renders_then_uploads(
         return "YouTube(비공개) https://www.youtube.com/shorts/v"
 
     monkeypatch.setattr(cli, "publish", fake_publish)
+    monkeypatch.setattr(cli, "stop_stuck", lambda notion: [])
 
     assert main(["poll"]) == 0
     output = capsys.readouterr().out
-    assert "[poll] 제작승인: 영상을 만들었습니다" in output
+    assert "[poll] 제작승인: 영상을 준비했습니다" in output
     assert "[upload] 업로드중: 올렸습니다: YouTube(비공개)" in output
     assert "public이 아니라서 YouTube에만" in output
     # .env에서 바꾸기 전에는 공개하지 않는다. 비공개가 없는 Instagram에는 아예 올리지 않는다.

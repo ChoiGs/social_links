@@ -54,7 +54,7 @@ from social_links.news.candidates import CandidateBatch, collect_candidates, sav
 from social_links.news.keywords import CATEGORY_KEYWORDS
 from social_links.news.naver import NaverApiError, NaverNewsClient
 from social_links.notion import NotionClient, NotionError, NotionPage
-from social_links.poll import Upload, make_video, produce, publish
+from social_links.poll import Upload, make_video, produce, publish, stop_stuck
 from social_links.script import ScriptError, write_script
 from social_links.speech import SpeechError, speak
 from social_links.video import VideoError
@@ -312,14 +312,28 @@ def run_poll(args: argparse.Namespace) -> int:
             video = produce(notion, page.id, make)
             if video is None:
                 return "승인이 취소됐습니다"
-            return f"영상을 만들었습니다: {_display_path(video)}"
+            return f"영상을 준비했습니다: {_display_path(video)}"
 
         done = _for_each(notion, STATUS_APPROVED, "poll", render)
         if _youtube_keys(settings) is None:
-            print("[poll] YouTube에 연결하지 않아 올리지 않습니다. 영상은 `업로드중`에 남습니다.")
+            print("[poll] YouTube에 연결하지 않아 올리지 않습니다.")
         else:
             done = _upload(settings, notion, http) and done
+        # 이어서 올릴 수 있는 항목은 올린 뒤에 봐야, 정말 멈춘 항목만 남는다.
+        done = _stop_stuck(notion) and done
     return 0 if done else 1
+
+
+def _stop_stuck(notion: NotionClient) -> bool:
+    """멈춘 항목을 `오류`로 바꾸고 알린다. 하나도 없으면 True."""
+    try:
+        titles = stop_stuck(notion)
+    except NotionError as exc:
+        print(f"[poll] {exc}", file=sys.stderr)
+        return False
+    for title in titles:
+        print(f"[poll] 30분 넘게 멈춰 있어 `오류`로 바꿨습니다: {title}", file=sys.stderr)
+    return not titles
 
 
 def run_upload(args: argparse.Namespace) -> int:

@@ -4,9 +4,10 @@
 이유를 페이지 본문에 적는다. 승인은 운영자만 하므로 이 모듈은 `제작승인`으로 바꾸지 않는다.
 """
 
+import hashlib
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,16 @@ from social_links.notion import NotionClient, NotionPage, escape_markdown, markd
 from social_links.script import Scene, ScriptError, check_scenes, parse_script_json
 from social_links.speech import voice_scenes
 from social_links.video import VideoError, pick_backgrounds, render
+
+# 이보다 오래 그대로면 멈춘 것으로 본다. 상태마다 운영자에게 알릴 이유와 할 일을 적는다.
+STUCK_AFTER = timedelta(minutes=30)
+STUCK_REASONS = {
+    STATUS_RENDERING: "영상을 만들다가 Mac이 꺼지거나 실행이 중단된 것 같습니다. 제작승인으로 "
+    "되돌리면 다시 만듭니다.",
+    STATUS_UPLOADING: "YouTube나 Instagram에 연결하지 못한 것 같습니다. 실행 기록"
+    "(output/logs/poll.log)에서 이유를 확인해 해결한 뒤 제작승인으로 되돌리면, 만들어 둔 영상을 "
+    "올립니다.",
+}
 
 
 def produce(
@@ -59,7 +70,9 @@ def publish(notion: NotionClient, page_id: str, uploads: Sequence[Upload]) -> st
     with _errors_on_page(notion, page_id):
         video = video_path(page)
         if not video.exists():
-            raise VideoError("영상 파일이 없습니다. 제작승인으로 되돌리면 다시 만듭니다.")
+            raise VideoError(
+                "지금 대본으로 만든 영상 파일이 없습니다. 제작승인으로 되돌리면 다시 만듭니다."
+            )
         posted: list[str] = []
         for upload in uploads:
             name, url = upload(page, video)
@@ -71,17 +84,32 @@ def publish(notion: NotionClient, page_id: str, uploads: Sequence[Upload]) -> st
     return ", ".join(posted)
 
 
+def stop_stuck(notion: NotionClient) -> list[str]:
+    """`렌더링중`이나 `업로드중`에서 멈춘 항목을 `오류`로 바꾸고 제목을 돌려준다."""
+    stopped: list[str] = []
+    since = datetime.now(KST) - STUCK_AFTER
+    for status, reason in STUCK_REASONS.items():
+        for page in notion.pages_unchanged_since(status, since):
+            _fail(notion, page.id, f"{status}에서 30분 넘게 바뀌지 않았습니다. {reason}")
+            stopped.append(page.title)
+    return stopped
+
+
 @contextmanager
 def _errors_on_page(notion: NotionClient, page_id: str) -> Iterator[None]:
     """어떤 오류든 항목을 `렌더링중`이나 `업로드중`으로 남겨 두지 않고 `오류`로 바꾼다."""
     try:
         yield
     except Exception as exc:
-        notion.update_page(page_id, _status(STATUS_ERROR))
-        heading = f"## 오류 ({datetime.now(KST):%m-%d %H:%M})"
-        reason = escape_markdown(str(exc) or repr(exc))
-        notion.append_markdown(page_id, f"{heading}\n{reason}")
+        _fail(notion, page_id, str(exc) or repr(exc))
         raise
+
+
+def _fail(notion: NotionClient, page_id: str, reason: str) -> None:
+    """항목을 `오류`로 바꾸고 이유를 본문에 적는다."""
+    notion.update_page(page_id, _status(STATUS_ERROR))
+    heading = f"## 오류 ({datetime.now(KST):%m-%d %H:%M})"
+    notion.append_markdown(page_id, f"{heading}\n{escape_markdown(reason)}")
 
 
 def _status(name: str) -> dict[str, Any]:
@@ -89,8 +117,11 @@ def _status(name: str) -> dict[str, Any]:
 
 
 def video_path(page: NotionPage) -> Path:
-    """항목의 MP4를 두는 곳."""
-    return OUTPUT_DIR / "videos" / f"{page.created_at.astimezone(KST):%Y%m%d}-{page.id}.mp4"
+    """항목의 MP4를 두는 곳. 대본이나 카테고리를 고치면 달라져서 고치기 전의 영상을 쓰지 않는다."""
+    source = page.values.get("쇼츠대본_JSON", "") + page.values.get("카테고리", "")
+    version = hashlib.sha256(source.encode()).hexdigest()[:8]
+    date = f"{page.created_at.astimezone(KST):%Y%m%d}"
+    return OUTPUT_DIR / "videos" / f"{date}-{page.id}-{version}.mp4"
 
 
 def approved_scenes(page: NotionPage) -> list[Scene]:
@@ -114,10 +145,17 @@ def make_video(
     speak: Callable[[str, str, str], dict[str, Any]],
     voice_id: str,
 ) -> Path:
-    """음성을 만들고 배경과 자막을 합쳐 output/videos/에 MP4를 만든다."""
+    """음성을 만들고 배경과 자막을 합쳐 output/videos/에 MP4를 만든다.
+
+    대본과 음성이 그대로면 앞서 만든 영상을 쓴다. 한 곳에만 올라간 항목을 다시 승인했을 때 나머지
+    플랫폼에도 같은 영상을 올리기 위해서다.
+    """
     folder = OUTPUT_DIR / "voice" / f"{page.id}-{voice_id}"
+    target = video_path(page)
+    if target.exists() and folder.exists():
+        return target
+    target.unlink(missing_ok=True)  # 새로 만들다가 실패해도 다음에 옛 영상을 쓰지 않게 한다
     speeches = voice_scenes([scene.narration for scene in scenes], speak, folder=folder)
     images = pick_backgrounds(page.values.get("카테고리", ""), len(scenes))
-    target = video_path(page)
     render([scene.subtitles for scene in scenes], speeches, images, target, folder=folder)
     return target

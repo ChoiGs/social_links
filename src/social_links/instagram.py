@@ -5,6 +5,7 @@
 output/uploads/에 남기고, 결과를 듣지 못했으면 그 컨테이너가 게시됐는지부터 확인한다.
 """
 
+import hashlib
 import json
 import time
 from collections.abc import Callable, Iterable
@@ -55,11 +56,14 @@ def publish_reel(
     saved = json.loads(record.read_text(encoding="utf-8")) if record.exists() else {}
     if "url" in saved:
         return "Instagram", saved["url"]
+    content, text = video.read_bytes(), caption(page)
+    version = hashlib.sha256(content + text.encode()).hexdigest()
     container = saved.get("container")
-    if container is None or _is_over(http, token, container, record):
-        container = _retry(partial(_send, http, token, account, video, caption(page)))
+    if container is None or _must_resend(http, token, saved, version, record):
+        container = _retry(partial(_send, http, token, account, content, text))
         # 게시를 요청한 뒤 끊겨도 게시됐는지 확인할 수 있게, 요청하기 전에 남긴다.
-        record.write_text(json.dumps({"container": container}), encoding="utf-8")
+        saved = {"container": container, "version": version}
+        record.write_text(json.dumps(saved), encoding="utf-8")
     posted = _retry(partial(_publish, http, token, account, container), CHECK_WAITS)
     url = _retry(partial(_address, http, token, account, posted.get("id")))
     record.write_text(json.dumps({"url": url}), encoding="utf-8")
@@ -75,19 +79,23 @@ def caption(page: NotionPage) -> str:
     return "\n\n".join(part for part in parts if part)
 
 
-def _is_over(http: httpx.Client, token: str, container: str, record: Path) -> bool:
-    """앞서 만든 컨테이너가 게시되지 않은 채 끝났는지. 그렇다면 새로 올려도 된다."""
+def _must_resend(
+    http: httpx.Client, token: str, saved: dict[str, str], version: str, record: Path
+) -> bool:
+    """앞서 보낸 영상을 게시하지 않고 새로 보낼지. 처리에 실패했거나, 보낸 뒤에 대본이나 캡션을 고쳤을 때다."""
     try:
-        state = _retry(partial(_state, http, token, container))
+        state = _retry(partial(_state, http, token, saved["container"]))["status_code"]
     except InstagramError as exc:
         raise InstagramError(
             "앞서 올리던 영상이 게시됐는지 확인하지 못했습니다. Instagram에 이 영상이 없으면 "
             f"output/uploads/{record.name} 파일을 지우고 다시 승인해 주세요. {exc}"
         ) from exc
-    return state["status_code"] in ("ERROR", "EXPIRED")
+    if state == "PUBLISHED":
+        return False
+    return state in ("ERROR", "EXPIRED") or saved.get("version") != version
 
 
-def _send(http: httpx.Client, token: str, account: str, video: Path, text: str) -> str:
+def _send(http: httpx.Client, token: str, account: str, content: bytes, text: str) -> str:
     """영상을 보내고 컨테이너 ID를 돌려준다. 게시하기 전이라, 끊기면 처음부터 다시 해도 된다."""
     details = {
         "media_type": "REELS",
@@ -97,7 +105,6 @@ def _send(http: httpx.Client, token: str, account: str, video: Path, text: str) 
         "is_ai_generated": "true",
     }
     container = _call(http, token, "POST", f"{API_URL}/{account}/media", data=details)["id"]
-    content = video.read_bytes()
     headers = {"offset": "0", "file_size": str(len(content))}
     _call(http, token, "POST", f"{UPLOAD_URL}/{container}", headers=headers, content=content)
     return container

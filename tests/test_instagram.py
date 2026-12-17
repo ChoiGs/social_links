@@ -42,6 +42,7 @@ class FakeInstagram:
         self.publishes = publishes or [200]
         self.calls: list[str] = []
         self.details: dict[str, str] = {}
+        self.sent = b""
         self.http = httpx.Client(transport=httpx.MockTransport(self._answer))
 
     def _answer(self, request: httpx.Request) -> httpx.Response:
@@ -54,8 +55,9 @@ class FakeInstagram:
                 return httpx.Response(200, json={"id": f"box-{self.calls.count('컨테이너')}"})
             case "POST", "rupload.facebook.com", path:
                 self.calls.append(f"파일 {path.rsplit('/', 1)[1]}")
-                assert (request.headers["offset"], request.headers["file_size"]) == ("0", "3")
-                assert request.content == b"mp4"
+                self.sent = request.content
+                size = str(len(self.sent))
+                assert (request.headers["offset"], request.headers["file_size"]) == ("0", size)
                 return self._result(self.files.pop(0), {"success": True})
             case "GET", "graph.facebook.com", path if path.startswith("/box-"):
                 self.calls.append(f"상태 {path[1:]}")
@@ -112,6 +114,7 @@ def test_reel_is_published_only_once(publish: Publish) -> None:
     assert publish(fake) == ("Instagram", REEL)
     assert publish(fake) == ("Instagram", REEL)
     assert fake.calls == ["컨테이너", "파일 box-1", "상태 box-1", "게시 box-1", "주소"]
+    assert fake.sent == b"mp4"
     assert fake.details == {
         "media_type": "REELS",
         "upload_type": "resumable",
@@ -187,11 +190,37 @@ def test_rejected_video_is_reported_and_can_be_sent_again(publish: Publish) -> N
     assert fake.calls.count("게시 box-2") == 1
 
 
-def test_slow_processing_is_an_error_after_five_minutes(publish: Publish, record: Path) -> None:
-    fake = FakeInstagram(states=["IN_PROGRESS"] * 6)
-    with pytest.raises(InstagramError, match="이어서 게시합니다"):
+def test_slow_item_continues_when_approved_again(publish: Publish) -> None:
+    fake = FakeInstagram(states=["IN_PROGRESS"] * 6 + ["FINISHED"] * 2)
+    with pytest.raises(InstagramError, match="이어서 게시합니다"):  # 5분까지만 기다린다
         publish(fake)
-    assert json.loads(record.read_text(encoding="utf-8")) == {"container": "box-1"}
+    assert publish(fake) == ("Instagram", REEL)
+    assert fake.calls.count("컨테이너") == 1
+    assert fake.calls[-2:] == ["게시 box-1", "주소"]
+
+
+def test_edited_item_is_not_published_from_the_old_video(publish: Publish, tmp_path: Path) -> None:
+    fake = FakeInstagram(files=[200, 200], states=["IN_PROGRESS"] * 6 + ["FINISHED"] * 2)
+    with pytest.raises(InstagramError):
+        publish(fake)
+    (tmp_path / "video.mp4").write_bytes(b"edited")  # 오류를 보고 대본을 고쳐 다시 승인했다
+    assert publish(fake) == ("Instagram", REEL)
+    assert fake.sent == b"edited"
+    assert fake.calls[-2:] == ["게시 box-2", "주소"]
+
+
+def test_edited_item_that_was_already_published_is_not_posted_again(
+    publish: Publish, tmp_path: Path
+) -> None:
+    fake = FakeInstagram(
+        publishes=[httpx.ReadTimeout("끊김")] * 6, states=["FINISHED"] * 6 + ["PUBLISHED"] * 2
+    )
+    with pytest.raises(InstagramError, match="접속하지 못했습니다"):
+        publish(fake)
+    (tmp_path / "video.mp4").write_bytes(b"edited")
+    assert publish(fake) == ("Instagram", REEL)
+    assert fake.calls.count("컨테이너") == 1
+    assert fake.calls[-1] == "최근 게시물"
 
 
 def answers(status: int, body: dict) -> httpx.Client:

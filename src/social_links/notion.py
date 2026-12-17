@@ -81,6 +81,14 @@ class NotionClient:
         """진행상태가 status인 페이지를 먼저 만든 것부터 돌려준다."""
         return self._query({"property": "진행상태", "status": {"equals": status}}, "ascending")
 
+    def pages_unchanged_since(self, status: str, since: datetime) -> list[NotionPage]:
+        """진행상태가 status이고 since 뒤로 한 번도 고치지 않은 페이지를 돌려준다."""
+        conditions = [
+            {"property": "진행상태", "status": {"equals": status}},
+            {"timestamp": "last_edited_time", "last_edited_time": {"before": since.isoformat()}},
+        ]
+        return self._query({"and": conditions}, "ascending")
+
     def _query(self, condition: dict[str, Any], direction: str) -> list[NotionPage]:
         body: dict[str, Any] = {
             "filter": condition,

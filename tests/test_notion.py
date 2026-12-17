@@ -152,6 +152,27 @@ def test_escape_markdown() -> None:
     assert markdown_url("https://a.example/x (1)") == "https://a.example/x%20%281%29"
 
 
+def test_pages_unchanged_since_filters_by_status_and_edit_time() -> None:
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"results": [page_json(1)], "has_more": False})
+
+    client, _ = make_client(handler)
+    since = datetime(2026, 12, 15, 7, 0, tzinfo=KST)
+    assert [page.id for page in client.pages_unchanged_since("업로드중", since)] == ["page-1"]
+    assert bodies[0]["filter"] == {
+        "and": [
+            {"property": "진행상태", "status": {"equals": "업로드중"}},
+            {
+                "timestamp": "last_edited_time",
+                "last_edited_time": {"before": "2026-12-15T07:00:00+09:00"},
+            },
+        ]
+    }
+
+
 def test_pages_with_status_filters_by_status() -> None:
     bodies: list[dict] = []
 
