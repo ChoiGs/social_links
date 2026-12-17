@@ -4,7 +4,7 @@
 이유를 페이지 본문에 적는다. 승인은 운영자만 하므로 이 모듈은 `제작승인`으로 바꾸지 않는다.
 """
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -43,13 +43,15 @@ def produce(
     return video
 
 
-def publish(
-    notion: NotionClient, page_id: str, upload: Callable[[NotionPage, Path], tuple[str, str]]
-) -> str | None:
-    """영상을 만든 항목을 올리고 `발행완료`로 바꾼 뒤 게시한 곳을 돌려준다.
+# 플랫폼 한 곳에 영상을 올리고 (이름, 주소)를 돌려주는 함수
+Upload = Callable[[NotionPage, Path], tuple[str, str]]
 
-    목록을 읽은 뒤 `업로드중`이 아니게 됐으면 올리지 않고 None을 돌려준다. 실패하면 항목을 `오류`로
-    바꾸고 예외를 다시 낸다.
+
+def publish(notion: NotionClient, page_id: str, uploads: Sequence[Upload]) -> str | None:
+    """영상을 만든 항목을 모든 플랫폼에 올리고 `발행완료`로 바꾼 뒤 게시한 곳을 돌려준다.
+
+    목록을 읽은 뒤 `업로드중`이 아니게 됐으면 올리지 않고 None을 돌려준다. 한 곳이라도 실패하면 항목을
+    `오류`로 바꾸고 예외를 다시 낸다.
     """
     page = notion.page(page_id)
     if page.values.get("진행상태") != STATUS_UPLOADING:
@@ -58,11 +60,15 @@ def publish(
         video = video_path(page)
         if not video.exists():
             raise VideoError("영상 파일이 없습니다. 제작승인으로 되돌리면 다시 만듭니다.")
-        name, url = upload(page, video)
-        heading = f"## 게시 ({datetime.now(KST):%m-%d %H:%M})"
-        notion.append_markdown(page_id, f"{heading}\n- [{name}]({markdown_url(url)})")
+        posted: list[str] = []
+        for upload in uploads:
+            name, url = upload(page, video)
+            # 다음 플랫폼에서 실패해도 어디에 올라갔는지 보이게, 올릴 때마다 적는다.
+            heading = f"## 게시 ({datetime.now(KST):%m-%d %H:%M})"
+            notion.append_markdown(page_id, f"{heading}\n- [{name}]({markdown_url(url)})")
+            posted.append(f"{name} {url}")
         notion.update_page(page_id, _status(STATUS_PUBLISHED))
-    return f"{name} {url}"
+    return ", ".join(posted)
 
 
 @contextmanager

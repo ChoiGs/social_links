@@ -89,7 +89,9 @@ def render(
     command += ["-filter_complex", _filter_graph(frames, tempo), "-map", "[v]", "-map", "[a]"]
     command += ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-r", str(FPS)]
     command += ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
-    command += ["-c:a", "aac", "-b:a", "192k", "-ac", "2", "-movflags", "+faststart", "video.mp4"]
+    command += ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
+    # YouTube와 Instagram의 파일 규격: 목차(moov)는 파일 앞에 두고, 편집 목록은 넣지 않는다.
+    command += ["-movflags", "+faststart", "-use_editlist", "0", "video.mp4"]
     result = subprocess.run(
         command, cwd=folder, capture_output=True, text=True, timeout=900, check=False
     )

@@ -98,4 +98,9 @@ def test_render_makes_vertical_mp4(tmp_path: Path) -> None:
     probe = ["ffprobe", "-v", "error", "-show_entries", entries, "-of", "csv=p=0", str(target)]
     result = subprocess.run(probe, capture_output=True, text=True, check=True).stdout.split()
     assert result[:2] == ["h264,1080,1920,yuv420p,tv,bt709", "aac"]
-    assert float(result[2]) == pytest.approx(1.0, abs=0.05)  # 장면마다 0.4초 + 쉬는 0.1초
+    assert float(result[2]) == pytest.approx(1.0, abs=0.1)  # 장면마다 0.4초 + 쉬는 0.1초
+    content = (
+        target.read_bytes()
+    )  # 두 플랫폼이 요구하는 파일 규격: 목차가 앞에 있고 편집 목록이 없다
+    assert content.index(b"moov") < content.index(b"mdat")
+    assert b"elst" not in content

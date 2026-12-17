@@ -77,6 +77,9 @@ class Settings(BaseSettings):
     youtube_privacy: Literal["private", "unlisted", "public"] = Field(
         default="private", description="YouTube에 올릴 때의 공개 상태"
     )
+    instagram_access_token: SecretStr | None = Field(
+        default=None, description="Instagram에 게시할 토큰. Meta 앱에서 만든다"
+    )
 
     @model_validator(mode="after")
     def _at_least_one_video(self) -> Self:

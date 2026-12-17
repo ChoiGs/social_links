@@ -107,16 +107,34 @@ def test_rendered_item_is_published(rendered: Path) -> None:
         assert video == rendered
         return "YouTube(공개)", "https://www.youtube.com/shorts/a_b"
 
-    posted = publish(notion, "p", upload)  # type: ignore[arg-type]
-    assert posted == "YouTube(공개) https://www.youtube.com/shorts/a_b"
+    def second(page: NotionPage, video: Path) -> tuple[str, str]:
+        assert notion.statuses == []  # 모두 올린 뒤에만 발행완료로 바꾼다
+        return "Instagram", "https://www.instagram.com/reel/c/"
+
+    posted = publish(notion, "p", [upload, second])  # type: ignore[arg-type]
+    assert posted == (
+        "YouTube(공개) https://www.youtube.com/shorts/a_b, "
+        "Instagram https://www.instagram.com/reel/c/"
+    )
     assert notion.statuses == ["발행완료"]
     assert "- [YouTube(공개)](https://www.youtube.com/shorts/a_b)" in notion.notes[0]
+    assert "- [Instagram](https://www.instagram.com/reel/c/)" in notion.notes[1]
+
+
+def test_page_shows_where_it_was_posted_before_the_failure(rendered: Path) -> None:
+    notion = FakeNotion(status="업로드중")
+    posted = "YouTube(공개)", "https://www.youtube.com/shorts/a_b"
+    with pytest.raises(AssertionError):
+        publish(notion, "p", [lambda page, video: posted, no_upload])  # type: ignore[arg-type]
+    assert notion.statuses == ["오류"]
+    assert "youtube.com/shorts/a_b" in notion.notes[0]
+    assert notion.notes[1].startswith("## 오류 (")
 
 
 @pytest.mark.parametrize("status", ["검수대기", "제작승인", "반려", "발행완료"])
 def test_only_rendered_items_are_published(rendered: Path, status: str) -> None:
     notion = FakeNotion(status=status)
-    assert publish(notion, "p", no_upload) is None  # type: ignore[arg-type]
+    assert publish(notion, "p", [no_upload]) is None  # type: ignore[arg-type]
     assert notion.statuses == []
 
 
@@ -124,5 +142,5 @@ def test_missing_video_is_an_error(rendered: Path) -> None:
     rendered.unlink()
     notion = FakeNotion(status="업로드중")
     with pytest.raises(VideoError, match="영상 파일이 없습니다"):
-        publish(notion, "p", no_upload)  # type: ignore[arg-type]
+        publish(notion, "p", [no_upload])  # type: ignore[arg-type]
     assert notion.statuses == ["오류"]

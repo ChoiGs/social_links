@@ -2,8 +2,8 @@
 
 - collect: 1~2단계. 이슈를 골라 팩트를 확인하고 대본을 만들어 Notion에 `검수대기`로 등록한다.
   매일 아침 1회.
-- poll: 3~4단계. `제작승인` 항목을 찾아 영상을 만들고 YouTube에 올린다. 5~10분마다.
-- upload: 4단계만 실행한다. 영상을 만들어 둔 `업로드중` 항목을 YouTube에 올린다.
+- poll: 3~4단계. `제작승인` 항목을 찾아 영상을 만들고 YouTube와 Instagram에 올린다. 5~10분마다.
+- upload: 4단계만 실행한다. 영상을 만들어 둔 `업로드중` 항목을 YouTube와 Instagram에 올린다.
 - youtube-login: 올릴 YouTube 채널에 로그인한다. 처음 한 번, 로그인이 만료되면 다시.
 - news: 1단계 중 뉴스 후보 수집만 따로 실행해 결과를 확인한다.
 - issues: 1단계 중 뉴스 후보 수집과 이슈 선정까지 실행해 결과를 확인한다.
@@ -26,10 +26,11 @@ import anthropic
 import httpx
 from dotenv import set_key
 
-from social_links import factcheck, schedule, script, youtube
+from social_links import factcheck, instagram, schedule, script, youtube
 from social_links.claude import MODEL, TokenUsage, make_client
 from social_links.config import KST, OUTPUT_DIR, PROJECT_ROOT, Settings, get_settings
 from social_links.factcheck import FactCheckError, verify_issue
+from social_links.instagram import InstagramError, publish_reel
 from social_links.issues.selection import (
     LINEUP_NAMES,
     IssueSelection,
@@ -53,7 +54,7 @@ from social_links.news.candidates import CandidateBatch, collect_candidates, sav
 from social_links.news.keywords import CATEGORY_KEYWORDS
 from social_links.news.naver import NaverApiError, NaverNewsClient
 from social_links.notion import NotionClient, NotionError, NotionPage
-from social_links.poll import make_video, produce, publish
+from social_links.poll import Upload, make_video, produce, publish
 from social_links.script import ScriptError, write_script
 from social_links.speech import SpeechError, speak
 from social_links.video import VideoError
@@ -339,27 +340,41 @@ def run_upload(args: argparse.Namespace) -> int:
 
 
 def _upload(settings: Settings, notion: NotionClient, http: httpx.Client) -> bool:
-    """`업로드중` 항목을 YouTube에 올린다. 모두 성공하면 True."""
-    keys = _youtube_keys(settings)
-    assert keys is not None
+    """`업로드중` 항목을 연결한 플랫폼에 올린다. 모두 성공하면 True."""
     folder = OUTPUT_DIR / "uploads"
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / "lock").open("w") as lock:
         # 예약 실행과 손으로 실행한 명령이 겹쳐도 같은 영상을 두 번 올리지 않게 차례로 실행한다.
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            token = youtube.access_token(http, *keys)
-        except YouTubeError as exc:
+            uploads = _connect(settings, http)
+        except (YouTubeError, InstagramError) as exc:
             # 로그인 문제는 항목 탓이 아니라서 `업로드중`으로 두고, 다음 실행 때 이어서 올린다.
             print(f"[upload] {exc}", file=sys.stderr)
             return False
-        post = partial(publish_short, http=http, token=token, privacy=settings.youtube_privacy)
 
         def send(page: NotionPage) -> str:
-            posted = publish(notion, page.id, post)
+            posted = publish(notion, page.id, uploads)
             return f"올렸습니다: {posted}" if posted else "`업로드중`이 아니게 되어 건너뜁니다"
 
         return _for_each(notion, STATUS_UPLOADING, "upload", send)
+
+
+def _connect(settings: Settings, http: httpx.Client) -> list[Upload]:
+    """로그인을 확인하고 플랫폼마다 영상을 올리는 함수를 돌려준다."""
+    keys, privacy = _youtube_keys(settings), settings.youtube_privacy
+    assert keys is not None
+    token = youtube.access_token(http, *keys)
+    uploads: list[Upload] = [partial(publish_short, http=http, token=token, privacy=privacy)]
+    if privacy != "public":  # Instagram에는 비공개로 올리는 기능이 없다
+        print("[upload] YOUTUBE_PRIVACY가 public이 아니라서 YouTube에만 올립니다.")
+        return uploads
+    if settings.instagram_access_token is None:
+        print("[upload] .env에 INSTAGRAM_ACCESS_TOKEN이 없어 YouTube에만 올립니다.")
+        return uploads
+    token = settings.instagram_access_token.get_secret_value()
+    account = instagram.account_id(http, token)
+    return [*uploads, partial(publish_reel, http=http, token=token, account=account)]
 
 
 def _for_each(
@@ -380,7 +395,8 @@ def _for_each(
         try:
             result = work(page)
         except Exception as exc:
-            if not isinstance(exc, SpeechError | VideoError | ScriptError | YouTubeError):
+            expected = SpeechError | VideoError | ScriptError | YouTubeError | InstagramError
+            if not isinstance(exc, expected):
                 traceback.print_exc()
             print(f"[{command}] 실패: {page.title}: {exc}", file=sys.stderr)
             failed += 1
@@ -643,12 +659,12 @@ def build_parser() -> argparse.ArgumentParser:
     collect.set_defaults(handler=run_collect)
 
     poll = commands.add_parser(
-        "poll", help="3~4단계: 제작승인 항목을 영상으로 만들어 YouTube에 올린다 (5~10분마다)"
+        "poll", help="3~4단계: 제작승인 항목을 영상으로 만들어 올린다 (5~10분마다)"
     )
     poll.set_defaults(handler=run_poll)
 
     upload = commands.add_parser(
-        "upload", help="4단계: 영상을 만들어 둔 업로드중 항목을 YouTube에 올린다"
+        "upload", help="4단계: 영상을 만들어 둔 업로드중 항목을 YouTube와 Instagram에 올린다"
     )
     upload.set_defaults(handler=run_upload)
 

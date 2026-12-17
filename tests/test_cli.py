@@ -33,6 +33,7 @@ from social_links import cli
 from social_links.cli import main
 from social_links.config import KST, Settings
 from social_links.factcheck import SUBMIT_TOOL
+from social_links.instagram import InstagramError
 from social_links.items import ShortsItem, save_item
 from social_links.news.candidates import CandidateBatch, NewsCandidate
 from social_links.news.keywords import CATEGORY_KEYWORDS
@@ -84,6 +85,7 @@ def use_settings(monkeypatch: pytest.MonkeyPatch, **env: str) -> None:
         "YOUTUBE_CLIENT_SECRET",
         "YOUTUBE_REFRESH_TOKEN",
         "YOUTUBE_PRIVACY",
+        "INSTAGRAM_ACCESS_TOKEN",
     )
     for name in names:
         monkeypatch.delenv(name, raising=False)
@@ -491,7 +493,8 @@ def test_upload_without_login_explains_setup(
 def test_poll_renders_then_uploads(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    use_settings(monkeypatch, NOTION_TOKEN="n", ELEVENLABS_API_KEY="v", **YOUTUBE_KEYS)
+    keys = YOUTUBE_KEYS | {"INSTAGRAM_ACCESS_TOKEN": "ig"}
+    use_settings(monkeypatch, NOTION_TOKEN="n", ELEVENLABS_API_KEY="v", **keys)
     monkeypatch.setattr(cli, "OUTPUT_DIR", tmp_path)
     monkeypatch.setattr(
         NotionClient,
@@ -502,8 +505,8 @@ def test_poll_renders_then_uploads(
     monkeypatch.setattr(cli.youtube, "access_token", lambda http, *keys: "token")
     privacy: list[str] = []
 
-    def fake_publish(notion: NotionClient, page_id: str, post: Any) -> str:
-        privacy.append(post.keywords["privacy"])
+    def fake_publish(notion: NotionClient, page_id: str, uploads: list[Any]) -> str:
+        privacy.extend(upload.keywords["privacy"] for upload in uploads)
         return "YouTube(비공개) https://www.youtube.com/shorts/v"
 
     monkeypatch.setattr(cli, "publish", fake_publish)
@@ -512,7 +515,56 @@ def test_poll_renders_then_uploads(
     output = capsys.readouterr().out
     assert "[poll] 제작승인: 영상을 만들었습니다" in output
     assert "[upload] 업로드중: 올렸습니다: YouTube(비공개)" in output
-    assert privacy == ["private"]  # .env에서 바꾸기 전에는 공개하지 않는다
+    assert "public이 아니라서 YouTube에만" in output
+    # .env에서 바꾸기 전에는 공개하지 않는다. 비공개가 없는 Instagram에는 아예 올리지 않는다.
+    assert privacy == ["private"]
+
+
+def test_public_upload_goes_to_youtube_and_instagram(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    public = YOUTUBE_KEYS | {"YOUTUBE_PRIVACY": "public"}
+    monkeypatch.setattr(cli, "OUTPUT_DIR", tmp_path)
+    page = NotionPage(id="p", url="", title="항목", created_at=NOW)
+    monkeypatch.setattr(NotionClient, "pages_with_status", lambda self, status: [page])
+    monkeypatch.setattr(cli.youtube, "access_token", lambda http, *keys: "yt")
+    monkeypatch.setattr(cli.instagram, "account_id", lambda http, token: f"{token}-account")
+    sent: list[list[tuple[str, dict]]] = []
+
+    def fake_publish(notion: NotionClient, page_id: str, uploads: list[Any]) -> str:
+        sent.append([(u.func.__name__, u.keywords | {"http": None}) for u in uploads])
+        return "올림"
+
+    monkeypatch.setattr(cli, "publish", fake_publish)
+
+    use_settings(monkeypatch, NOTION_TOKEN="n", **public)
+    assert main(["upload"]) == 0
+    assert "INSTAGRAM_ACCESS_TOKEN이 없어 YouTube에만" in capsys.readouterr().out
+    use_settings(monkeypatch, NOTION_TOKEN="n", INSTAGRAM_ACCESS_TOKEN="ig", **public)
+    assert main(["upload"]) == 0
+
+    youtube = ("publish_short", {"http": None, "token": "yt", "privacy": "public"})
+    reel = ("publish_reel", {"http": None, "token": "ig", "account": "ig-account"})
+    assert sent == [[youtube], [youtube, reel]]
+
+
+def test_upload_leaves_items_alone_when_instagram_token_expired(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    keys = YOUTUBE_KEYS | {"YOUTUBE_PRIVACY": "public", "INSTAGRAM_ACCESS_TOKEN": "ig"}
+    use_settings(monkeypatch, NOTION_TOKEN="n", **keys)
+    monkeypatch.setattr(cli, "OUTPUT_DIR", tmp_path)
+    requests = fake_notion(monkeypatch)
+    monkeypatch.setattr(cli.youtube, "access_token", lambda http, *keys: "yt")
+
+    def expired(http: httpx.Client, token: str) -> str:
+        raise InstagramError("토큰이 만료되거나 취소됐습니다.")
+
+    monkeypatch.setattr(cli.instagram, "account_id", expired)
+
+    assert main(["upload"]) == 1
+    assert "토큰이 만료" in capsys.readouterr().err
+    assert requests == []  # 한쪽에만 올라가지 않게, YouTube에도 올리지 않고 기다린다
 
 
 def test_upload_leaves_items_alone_when_login_expired(
