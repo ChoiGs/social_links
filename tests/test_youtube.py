@@ -155,7 +155,11 @@ def test_publish_waits_until_processed(publish: Callable[[FakeYouTube], tuple[st
     assert fake.details["snippet"]["description"] == (
         "출처: 연합뉴스, 연준\n\n#미국주식 #나스닥 #Shorts"
     )
-    assert fake.details["status"] == {"privacyStatus": "private", "selfDeclaredMadeForKids": False}
+    assert fake.details["status"] == {
+        "privacyStatus": "private",
+        "selfDeclaredMadeForKids": False,
+        "containsSyntheticMedia": True,
+    }
 
 
 def test_publish_reports_unexpected_privacy(

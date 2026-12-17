@@ -13,7 +13,7 @@
 - [x] 뉴스 수집 방식 결정: 네이버 뉴스 검색 API로 후보 수집, Claude로 선정과 팩트 확인
 - [x] 수집 대상에 미국 주식 추가, 출처 표기 결정 (Notion `카테고리`에 `미국주식`, `출처표기` 속성 추가)
 - [x] 편성 변경: 하루 2편 (국내 경제·부동산 1편 + 미국 주식 1편, 설정 `DOMESTIC_VIDEO_COUNT`·`US_STOCK_VIDEO_COUNT`)
-- [ ] docs/SPEC.md의 나머지 "미정 사항" 결정
+- [x] docs/SPEC.md의 나머지 "미정 사항" 결정 (2026-12-17: 영상은 만들어지는 대로 바로 올리고, YouTube AI 생성 표시는 켬)
 - [ ] 사용할 서비스의 계정과 API 키 준비 (Claude API, Notion, 네이버 클라우드 플랫폼(NAVER API HUB), ElevenLabs, YouTube(Google Cloud)·Instagram(Meta 앱)·TikTok 계정)
 
 ## 1주차: 1~2단계 (이슈 수집·대본화, Notion 적재·검수)
@@ -57,7 +57,7 @@
 - [x] Instagram 계정 준비 (운영자): 프로페셔널 계정으로 전환, 비즈니스 포트폴리오와 Meta 앱, 토큰 만들기 (`.env.example` 참고. Facebook 페이지는 필요 없음)
 - [x] Instagram 업로드: `캡션요약`·`출처표기`·`해시태그` 캡션, AI 생성 표시, 게시 확인, 두 번 올리지 않기 (`YOUTUBE_PRIVACY=public`일 때만 올림)
 - [x] Instagram에 시험 영상 1편을 올려 게시물이 모두에게 보이는지 확인 (2026-12-17, 로그인하지 않아도 보임. 확인한 뒤 지움)
-- [ ] ElevenLabs 유료 요금제로 바꾸고 `output/voice/` 비우기 (무료로 만든 음성은 게시할 수 없음)
+- [x] ElevenLabs 유료 요금제로 바꾸고 `output/voice/` 비우기 (2026-12-17. 그 전에 만든 시험 영상은 무료 음성이라 게시하지 않음)
 - [ ] 첫 공개 게시: `.env`의 `YOUTUBE_PRIVACY=public`, 다른 사람에게도 보이는지, 차트와 세 줄 자막이 앱 화면의 글과 버튼에 가리지 않는지 확인 (계산한 영역 안에는 들어가지만 실제 앱에서는 보지 못함)
 - [ ] TikTok 계정 준비와 손으로 올리기 시작 (운영자)
 - [x] 재실행할 때 만든 영상 재사용, 30분 넘게 멈춘 항목을 `오류`로 바꾸기 (이미 게시된 플랫폼은 건너뛰고, 고친 대본은 영상을 새로 만듦)

@@ -142,7 +142,12 @@ def video_details(page: NotionPage, privacy: str) -> dict[str, Any]:
             "description": f"{source}\n\n{hashtags} #Shorts".strip(),
             "categoryId": NEWS_CATEGORY,
         },
-        "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False},
+        # 합성 음성이 실제처럼 들려 AI 생성 표시를 켠다 (docs/SPEC.md 9. 결정 기록 2026-12-17).
+        "status": {
+            "privacyStatus": privacy,
+            "selfDeclaredMadeForKids": False,
+            "containsSyntheticMedia": True,
+        },
     }
 
 
