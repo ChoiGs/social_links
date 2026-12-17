@@ -11,6 +11,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from social_links.chart import describe_chart
 from social_links.claude import TokenUsage
 from social_links.factcheck import FactCheck, same_page
 from social_links.issues.selection import LINEUP_NAMES, SelectedIssue
@@ -153,6 +154,7 @@ def notion_markdown(item: ShortsItem) -> str:
             e(scene.narration),
             "",
             f"- 자막: {' / '.join(e(line) for line in scene.subtitles)}",
+            *([f"- 차트: {e(describe_chart(scene.chart))}"] if scene.chart else []),
             f"- 이미지: {e(scene.image_prompt)}",
             "",
         ]

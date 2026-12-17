@@ -16,7 +16,7 @@
 - 이슈 선정·팩트 확인·대본 생성: Claude API (Claude Opus 5.5) + 웹 검색·페이지 읽기 도구
 - 데이터·상태 관리: Notion API (승인 여부는 5~10분마다 조회)
 - 음성: ElevenLabs (긴 숫자는 한글로 바꿔 보내고, 만든 음성을 Mac 음성 인식으로 받아써 숫자를 검사)
-- 영상: 로컬 FFmpeg, 자막은 ASS, 배경은 카테고리별로 준비한 이미지(`assets/backgrounds/`)
+- 영상: 로컬 FFmpeg, 자막과 차트는 ASS, 배경은 카테고리별로 준비한 이미지(`assets/backgrounds/`)
 - 업로드: YouTube Data API와 Instagram API를 직접 사용, TikTok은 손으로
 
 각 단계는 명령줄에서 따로 실행할 수 있는 스크립트로 만든다. 나중에 GitHub Actions 같은 클라우드 예약 실행으로 옮기기 쉽게 하기 위해서다.

@@ -107,7 +107,7 @@ def renders(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[Path]:
         return []
 
     def fake_render(
-        subtitles: object, speeches: object, images: object, target: Path, *, folder: Path
+        scenes: object, speeches: object, images: object, target: Path, *, folder: Path
     ) -> None:
         target.parent.mkdir(exist_ok=True)
         target.touch()

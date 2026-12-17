@@ -2,7 +2,7 @@ import json
 
 import pytest
 from fake_claude import fake_claude_responses, request_body, request_text, response, text_block
-from samples import NOW, draft_dict, make_fact_check, make_issue, scene
+from samples import NOW, chart_dict, draft_dict, make_fact_check, make_issue, scene
 
 from social_links.script import (
     ScriptDraft,
@@ -16,11 +16,18 @@ from social_links.script import (
 
 
 def problems(**overrides: object) -> list[str]:
-    return check_script(ScriptDraft.model_validate(draft_dict(**overrides)))
+    return check_script(ScriptDraft.model_validate(draft_dict(**overrides)), make_fact_check())
+
+
+def scenes_with(**chart: object) -> list[dict]:
+    """첫 장면에 차트가 있는 장면들."""
+    hook, *rest = draft_dict()["scenes"]
+    return [hook | {"chart": chart_dict(**chart)}, *rest]
 
 
 def test_valid_draft_passes() -> None:
     assert problems() == []
+    assert problems(scenes=scenes_with()) == []
 
 
 @pytest.mark.parametrize(
@@ -100,6 +107,11 @@ def test_valid_draft_passes() -> None:
             },
             "1번 장면에 한자가 있습니다: \uf9e1, 美",
         ),
+        ({"scenes": scenes_with(title="가" * 16)}, "1번 장면: 차트의 제목"),
+        (
+            {"scenes": scenes_with(points=[{"label": "14일", "value": "4.2%"}])},
+            "1번 장면: 차트의 수치 4.2%가 확인된 사실에 없습니다",
+        ),
         ({"caption_lines": ["한 줄", "두 줄"]}, "캡션 요약은"),
         ({"source_line": "연합뉴스, 한국경제"}, "출처 표기는"),
         ({"source_line": "출처: "}, "출처 표기는"),
@@ -163,14 +175,20 @@ def test_write_script_reports_refusal() -> None:
 
 
 def test_script_json_round_trip() -> None:
-    draft = ScriptDraft.model_validate(draft_dict())
+    draft = ScriptDraft.model_validate(draft_dict(scenes=scenes_with()))
     text = script_json(draft.scenes)
 
-    assert '"version": 1' in text
+    assert '"version": 2' in text
     assert "엔비디아 4% 하락" in text  # 한글을 그대로 둔다
+    assert text.count('"chart"') == 1  # 차트가 없는 장면에는 빈 값을 적지 않는다
     assert parse_script_json(text).scenes == draft.scenes
+
+
+def test_parse_script_json_reads_old_version_without_charts() -> None:
+    old = parse_script_json(json.dumps({"version": 1, "scenes": [scene("hook")]}))
+    assert old.scenes[0].chart is None
 
 
 def test_parse_script_json_rejects_unknown_version() -> None:
     with pytest.raises(ValueError, match="버전"):
-        parse_script_json(json.dumps({"version": 2, "scenes": []}))
+        parse_script_json(json.dumps({"version": 3, "scenes": []}))

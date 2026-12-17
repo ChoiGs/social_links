@@ -116,6 +116,17 @@ def scene(section: str, narration_chars: int = 80, subtitles: list[str] | None =
     }
 
 
+def chart_dict(**overrides: Any) -> dict[str, Any]:
+    """규칙에 맞는 차트. 수치는 report_dict의 사실에 있다."""
+    chart: dict[str, Any] = {
+        "kind": "number",
+        "title": "엔비디아 하락률",
+        "note": "12월 14일 종가 기준",
+        "points": [{"label": "하루 만에", "value": "4.1%"}],
+    }
+    return chart | overrides
+
+
 def draft_dict(**overrides: Any) -> dict[str, Any]:
     """규칙에 맞는 대본 (나레이션 5컷 × 80자 = 400자)."""
     draft: dict[str, Any] = {

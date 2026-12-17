@@ -1,6 +1,6 @@
-"""영상 합성: 음성 길이에 맞춰 배경을 움직이고 자막을 입힌다 (docs/SPEC.md 4.3).
+"""영상 합성: 음성 길이에 맞춰 배경을 움직이고 자막과 차트를 입힌다 (docs/SPEC.md 4.3).
 
-로컬 FFmpeg로 1080×1920 MP4를 만든다. 자막은 ASS이고, libass가 폰트를 못 찾으면 오류 없이 다른
+로컬 FFmpeg로 1080×1920 MP4를 만든다. 자막과 차트는 ASS이고, libass가 폰트를 못 찾으면 오류 없이 다른
 글꼴로 바꾸므로 폰트 파일이 있는지 먼저 확인하고 폰트 폴더를 직접 알려 준다.
 """
 
@@ -11,8 +11,10 @@ import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
+from social_links.chart import CENTER, ROOM, WHITE, YELLOW, draw, event, fit
 from social_links.config import PROJECT_ROOT
 from social_links.news.keywords import Category
+from social_links.script import Scene
 from social_links.speech import Speech, to_speech
 
 # 카테고리별 배경 이미지. 폴더에 세로 이미지를 더 넣으면 그 가운데서 무작위로 고른다.
@@ -30,10 +32,15 @@ MAX_SECONDS = 55  # 영상 길이의 상한 (docs/SPEC.md 4.1 대본 구성)
 MAX_TEMPO = 1.25  # 이보다 빠르게 하면 알아듣기 어렵다
 # 배경이 JPG든 PNG든 동영상 표준 색(BT.709, 제한 범위)으로 맞춘다. 안 맞추면 플랫폼에서 색이 변한다.
 COLOR = "out_color_matrix=bt709:out_range=tv"
+# 차트 뒤의 배경은 흐리게 하고, 밝은 그림에서도 글자가 읽히게 밝기를 최대 30%로 누른다.
+BACKDROP = (
+    ",gblur=sigma=360,lutyuv=y='16+66*sqrt(max(val-16,0)/219)'"
+    ":u='128+(val-128)*0.6':v='128+(val-128)*0.6'"
+)
 
-# 자막: 세 줄까지 쌓고, 지금 말하는 줄은 노란색, 지나간 줄은 흰색으로 보여 준다.
-SUBTITLE_TOP, SUBTITLE_LINE_HEIGHT = 1120, 138
-YELLOW, WHITE = "&H00E5FF&", "&HFFFFFF&"  # ASS 색은 BGR 순서다
+# 자막: 세 줄까지 쌓고, 지금 말하는 줄은 노란색, 지나간 줄은 흰색으로 보여 준다. 세 줄이 모두 앱의
+# 버튼과 글에 가리지 않는 높이(1248 위)에 들어간다.
+SUBTITLE_TOP, SUBTITLE_LINE_HEIGHT, SUBTITLE_SIZE = 930, 108, 86
 ASS_HEADER = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -45,8 +52,8 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, \
 Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, \
 Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,Pretendard ExtraBold,108,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,\
-0,0,0,0,100,100,0,0,1,9,4,8,40,40,0,1
+Style: Sub,Pretendard ExtraBold,86,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,\
+0,0,0,0,100,100,0,0,1,7,3,8,40,40,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"""
@@ -67,7 +74,7 @@ def pick_backgrounds(category: str, count: int) -> list[Path]:
 
 
 def render(
-    subtitles: Sequence[Sequence[str]],
+    scenes: Sequence[Scene],
     speeches: Sequence[Speech],
     images: Sequence[Path],
     target: Path,
@@ -80,13 +87,14 @@ def render(
     tempo = fit_tempo([speech.length for speech in speeches])
     # 장면 길이를 프레임 단위로 맞춰야 장면이 이어질수록 음성과 화면이 어긋나지 않는다.
     frames = [math.ceil((speech.length / tempo + PAUSE) * FPS) for speech in speeches]
-    ass = subtitle_file(subtitles, speeches, frames, tempo)
+    ass = subtitle_file(scenes, speeches, frames, tempo)
     (folder / "subtitles.ass").write_text(ass, encoding="utf-8")
 
     command = ["ffmpeg", "-v", "error", "-y"]
     for path in (*images, *(speech.audio for speech in speeches)):
         command += ["-i", str(path.resolve())]
-    command += ["-filter_complex", _filter_graph(frames, tempo), "-map", "[v]", "-map", "[a]"]
+    graph = _filter_graph(frames, tempo, [scene.chart is not None for scene in scenes])
+    command += ["-filter_complex", graph, "-map", "[v]", "-map", "[a]"]
     command += ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-r", str(FPS)]
     command += ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
     command += ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
@@ -101,15 +109,16 @@ def render(
     os.replace(folder / "video.mp4", target)  # 다 만든 뒤에 옮겨 반쯤 만든 파일을 남기지 않는다
 
 
-def _filter_graph(frames: Sequence[int], tempo: float) -> str:
+def _filter_graph(frames: Sequence[int], tempo: float, charted: Sequence[bool]) -> str:
     count = len(frames)
     graph: list[str] = []
     for i, length in enumerate(frames):
+        backdrop = BACKDROP if charted[i] else ""
         zoom = f"1+0.1*on/{length}" if i % 2 == 0 else f"1.1-0.1*on/{length}"  # 줌인, 줌아웃 번갈아
         graph += [
             # 네 배로 키운 뒤 줌해야 좌표가 반올림되면서 화면이 떨리지 않는다.
             f"[{i}:v]scale=4320:7680:force_original_aspect_ratio=increase:{COLOR},"
-            "format=yuv420p,crop=4320:7680,"
+            f"format=yuv420p,crop=4320:7680{backdrop},"
             f"zoompan=z='{zoom}':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)*0.35':d={length}"
             f":s=1080x1920:fps={FPS},setsar=1[v{i}]",
             f"[{count + i}:a]atempo={tempo:.5f},aresample=48000,apad,"
@@ -137,28 +146,29 @@ def fit_tempo(lengths: Sequence[float]) -> float:
 
 
 def subtitle_file(
-    subtitles: Sequence[Sequence[str]],
+    scenes: Sequence[Scene],
     speeches: Sequence[Speech],
     frames: Sequence[int],
     tempo: float,
 ) -> str:
-    """말하는 때에 맞춰 나타나는 자막(ASS)."""
+    """말하는 때에 맞춰 나타나는 자막과 장면의 차트(ASS)."""
     events: list[str] = []
     begin = 0.0
-    for lines, speech, length in zip(subtitles, speeches, frames, strict=True):
+    for scene, speech, length in zip(scenes, speeches, frames, strict=True):
         end = begin + length / FPS
+        if scene.chart:
+            events += draw(scene.chart, begin, end)
+        lines = scene.subtitles
         shows = [begin + speech.starts[at] / tempo for at in cue_positions(lines, speech)]
         for i, (line, show) in enumerate(zip(lines, shows, strict=True)):
             y = SUBTITLE_TOP + i * SUBTITLE_LINE_HEIGHT
-            effect = rf"\pos(540,{y})\c{YELLOW}\fad(60,0)\fscx72\fscy72"
+            size = fit(line, SUBTITLE_SIZE, ROOM)
+            effect = rf"\pos({CENTER},{y})\fs{int(size)}\c{YELLOW}\fad(60,0)\fscx72\fscy72"
             effect += r"\t(0,110,\fscx105\fscy105)\t(110,170,\fscx100\fscy100)"
             if i + 1 < len(lines):
                 passed = round((shows[i + 1] - show) * 1000)
                 effect += rf"\t({passed},{passed + 1},\c{WHITE})"
-            text = line.strip().translate(str.maketrans("{}\\", "()/"))  # ASS 명령으로 읽히는 글자
-            events.append(
-                f"Dialogue: 0,{_clock(show)},{_clock(end)},Sub,,0,0,0,,{{{effect}}}{text}"
-            )
+            events.append(event(show, end, effect, line))
         begin = end
     return "\n".join([ASS_HEADER, *events, ""])
 
@@ -182,8 +192,3 @@ def cue_positions(lines: Sequence[str], speech: Speech) -> list[int]:
         position = next((at for at in found if at >= 0), max(earliest, even))
         positions.append(min(position, len(text) - 1))
     return positions
-
-
-def _clock(seconds: float) -> str:
-    cs = round(seconds * 100)
-    return f"{cs // 360_000}:{cs // 6_000 % 60:02}:{cs // 100 % 60:02}.{cs % 100:02}"

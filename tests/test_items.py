@@ -7,6 +7,8 @@ from samples import (
     WINDOW_END,
     WINDOW_START,
     YNA_URL,
+    chart_dict,
+    draft_dict,
     make_fact_check,
     make_issue,
     make_script_result,
@@ -86,6 +88,16 @@ def test_notion_markdown_shows_script_checks_and_sources() -> None:
     assert f"[연합뉴스]({YNA_URL})" in text
     assert "## 근거 기사 (2건)" in text
     assert "\\$" in text  # 비용의 $가 수식으로 읽히지 않게 한다
+
+
+def test_notion_markdown_shows_chart_numbers() -> None:
+    hook, *rest = draft_dict()["scenes"]
+    script = make_script_result(scenes=[hook | {"chart": chart_dict()}, *rest])
+    text = notion_markdown(make_item(script=script))
+
+    line = "- 차트: 큰 숫자 · 엔비디아 하락률 · 하루 만에 4.1% (12월 14일 종가 기준)"
+    assert text.count("- 차트:") == 1
+    assert line in text
 
 
 def test_notion_markdown_has_no_check_section_when_clean() -> None:

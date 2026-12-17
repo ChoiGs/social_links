@@ -157,5 +157,5 @@ def make_video(
     target.unlink(missing_ok=True)  # 새로 만들다가 실패해도 다음에 옛 영상을 쓰지 않게 한다
     speeches = voice_scenes([scene.narration for scene in scenes], speak, folder=folder)
     images = pick_backgrounds(page.values.get("카테고리", ""), len(scenes))
-    render([scene.subtitles for scene in scenes], speeches, images, target, folder=folder)
+    render(scenes, speeches, images, target, folder=folder)
     return target

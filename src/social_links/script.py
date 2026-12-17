@@ -5,6 +5,8 @@ Claude가 정해진 JSON 형식(구조화된 출력)으로 대본, 제목, 캡�
 검사한다. 어긋나면 어긋난 점을 알려 주고 한 번 고쳐 쓰게 한다. 그래도 남은 위반은 운영자가
 검수하며 고치도록 결과에 담는다.
 
+장면에는 큰 숫자나 차트(chart.py)를 넣을 수 있고, 그 수치가 확인된 사실과 같은지도 검사한다.
+
 `쇼츠대본_JSON`의 형식(ShortsScript)과 장면 규칙 검사(check_scenes)는 3단계 렌더링도 쓴다.
 """
 
@@ -19,6 +21,8 @@ import pydantic
 from anthropic.types.beta.parsed_beta_message import ParsedBetaMessage
 from pydantic import BaseModel, Field
 
+from social_links.chart import LABEL_MAX, NOTE_MAX, Chart, check_chart, unconfirmed
+from social_links.chart import TITLE_MAX as CHART_TITLE_MAX
 from social_links.claude import FALLBACK_BETA, MODEL, TokenUsage
 from social_links.factcheck import FactCheck, same_page
 from social_links.issues.selection import LINEUP_NAMES, SelectedIssue
@@ -45,8 +49,9 @@ SECTION_NAMES: dict[Section, str] = {
     "cta": "마무리",
 }
 
-# `쇼츠대본_JSON`의 형식 버전. 형식을 바꾸면 올리고, 렌더링은 아는 버전만 읽는다.
-SCRIPT_JSON_VERSION = 1
+# `쇼츠대본_JSON`의 형식 버전. 형식을 바꾸면 올리고, 렌더링은 아는 버전만 읽는다. 1에는 차트가 없다.
+SCRIPT_JSON_VERSION = 2
+READABLE_VERSIONS = (1, 2)
 
 
 class ScriptError(RuntimeError):
@@ -61,7 +66,10 @@ class Scene(BaseModel):
     )
     narration: str = Field(description="이 장면의 나레이션. 소리 내어 읽기 좋은 구어체")
     subtitles: list[str] = Field(description="화면 자막 1~3줄. 한 줄 공백 포함 15자 이내")
-    image_prompt: str = Field(description="배경 이미지·차트 생성 프롬프트 (영어)")
+    image_prompt: str = Field(description="배경 이미지 생성 프롬프트 (영어)")
+    chart: Chart | None = Field(
+        default=None, description="이 장면에 보여 줄 큰 숫자나 차트. 넣지 않는 장면은 null"
+    )
 
 
 class ScriptDraft(BaseModel):
@@ -108,10 +116,23 @@ SYSTEM_PROMPT = f"""\
 body2, cta 순서로 하나 이상씩 나온다.
 - 나레이션은 모든 장면을 합쳐 공백 포함 {NARRATION_MIN}~{NARRATION_MAX}자.
 - 자막(subtitles)은 장면마다 1~{SUBTITLE_LINES_MAX}줄, 한 줄은 공백 포함 {SUBTITLE_LINE_MAX}자 \
-이내. 나레이션의 핵심을 짧게 줄인 강조 문구다.
+이내. 나레이션의 핵심을 12자 안팎으로 짧게 줄인 강조 문구다.
 - 자막과 나레이션에 한자를 쓰지 않는다.
-- image_prompt는 영어로, 장면에 맞는 배경 이미지나 차트를 묘사한다. 실존 인물의 얼굴, 회사 \
-로고, 글자와 숫자는 넣지 않는다.
+- image_prompt는 영어로, 장면에 맞는 배경 이미지를 묘사한다. 실존 인물의 얼굴, 회사 로고, 글자와 \
+숫자는 넣지 않는다.
+- chart는 장면에서 말하는 수치를 큰 숫자나 차트로 보여 준다. 영상마다 2~3개 장면에 넣고 나머지는 \
+null로 둔다. 알맞은 수치가 없으면 넣지 않는다. 종류(kind)는 세 가지다.
+  - number: 가장 중요한 수치 하나를 크게 보여 준다. 확인된 이전 값이 있으면 points에 이전 값, 지금 \
+값 순서로 두 개를 넣는다. 화면의 숫자가 이전 값에서 지금 값으로 움직인다.
+  - line: 같은 기준으로 잰 값이 시간에 따라 변한 모습. 3~5개를 오래된 것부터 넣는다.
+  - bar: 같은 기준으로 잰 대상끼리의 비교. 2~5개를 큰 것부터 넣는다. 막대는 0에서 시작하므로 값이 \
+비슷해 길이 차이가 보이지 않으면 쓰지 않는다. 오른 것과 내린 것은 섞지 않는다.
+- chart의 value는 확인된 사실에 적힌 수치 하나를 단위까지 그대로 옮긴다(예: 3.74%, 2조8034억원). \
+계산하거나 반올림하지 않고, 어림값이면 앞에 '약'만 붙인다. 범위나 '이상'이 붙는 수치는 넣지 않는다. 한 \
+차트의 단위는 모두 같게 한다. label은 시점이나 대상의 이름({LABEL_MAX}자 이내), title은 무엇의 \
+수치인지({CHART_TITLE_MAX}자 이내), note는 자료와 기준({NOTE_MAX}자 이내. 예: 은행연합회, 신규취급액 \
+기준)을 적는다.
+- chart를 넣은 장면의 자막은 차트에 보이는 수치를 되풀이하지 말고 그 뜻을 적는다.
 - title은 공백 포함 {TITLE_MAX}자 이내. 눈길을 끌되 과장하거나 사실과 다르게 쓰지 않는다.
 - caption_lines는 Instagram 캡션에 넣을 핵심 요약 {CAPTION_LINES}줄. 줄마다 한 문장이고 확인된 \
 수치를 넣는다.
@@ -178,7 +199,7 @@ def write_script(
     message = _send(client, messages)
     usage.add(message.usage)
     draft = _draft(message)
-    violations = check_script(draft)
+    violations = check_script(draft, check)
     revised = False
     if violations:
         # 앞선 답(생각 블록 포함)을 그대로 돌려보내고 어긋난 점만 고치게 한다.
@@ -189,7 +210,7 @@ def write_script(
         message = _send(client, messages)
         usage.add(message.usage)
         draft = _draft(message)
-        violations = check_script(draft)
+        violations = check_script(draft, check)
         revised = True
     return ScriptResult(
         written_at=now,
@@ -297,13 +318,15 @@ def check_scenes(scenes: Sequence[Scene]) -> list[str]:
             problems.append(
                 f"{number}번 장면에 한자가 있습니다: {', '.join(hanja)}. 한글로 써야 합니다."
             )
+        if scene.chart:
+            problems += [f"{number}번 장면: {problem}" for problem in check_chart(scene.chart)]
     return problems
 
 
 _HASHTAG = re.compile(r"#[^\s#]+")
 
 
-def check_script(draft: ScriptDraft) -> list[str]:
+def check_script(draft: ScriptDraft, check: FactCheck) -> list[str]:
     """대본과 항목 값의 규칙을 검사해 어긋난 점을 돌려준다."""
     problems: list[str] = []
     title = draft.title.strip()
@@ -312,6 +335,13 @@ def check_script(draft: ScriptDraft) -> list[str]:
     elif len(title) > TITLE_MAX:
         problems.append(f"제목 '{title}'이 {len(title)}자입니다. {TITLE_MAX}자 이내여야 합니다.")
     problems += check_scenes(draft.scenes)
+    confirmed = [number for fact in check.report.facts for number in fact.numbers]
+    for number, scene in enumerate(draft.scenes, start=1):
+        if scene.chart and (wrong := unconfirmed(scene.chart, confirmed)):
+            problems.append(
+                f"{number}번 장면: 차트의 수치 {', '.join(wrong)}가 확인된 사실에 없습니다. 적힌 "
+                "그대로 옮기거나 차트를 빼야 합니다."
+            )
 
     captions = [line.strip() for line in draft.caption_lines]
     if len(captions) != CAPTION_LINES or not all(captions):
@@ -336,13 +366,15 @@ def check_script(draft: ScriptDraft) -> list[str]:
 def script_json(scenes: Sequence[Scene]) -> str:
     """Notion `쇼츠대본_JSON`에 넣을 JSON 텍스트."""
     script = ShortsScript(scenes=list(scenes))
-    return json.dumps(script.model_dump(mode="json"), ensure_ascii=False, indent=2)
+    return json.dumps(
+        script.model_dump(mode="json", exclude_none=True), ensure_ascii=False, indent=2
+    )
 
 
 def parse_script_json(text: str) -> ShortsScript:
     """`쇼츠대본_JSON` 텍스트를 읽는다. 형식이나 버전이 다르면 ValueError를 낸다."""
     script = ShortsScript.model_validate_json(text)
-    if script.version != SCRIPT_JSON_VERSION:
+    if script.version not in READABLE_VERSIONS:
         raise ValueError(f"모르는 쇼츠대본_JSON 버전입니다: {script.version}")
     return script
 

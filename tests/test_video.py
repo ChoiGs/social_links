@@ -4,9 +4,11 @@ from pathlib import Path
 from typing import get_args
 
 import pytest
+from samples import chart_dict, scene
 
 from social_links import video
 from social_links.news.keywords import Category
+from social_links.script import Scene
 from social_links.speech import Speech
 from social_links.video import VideoError, cue_positions, fit_tempo, pick_backgrounds, subtitle_file
 
@@ -16,6 +18,10 @@ def voice(*sentences: str, audio: Path = Path("1.mp3"), length: float | None = N
     count = len(" ".join(sentences))
     starts = [i / 10 for i in range(count)]
     return Speech(audio, list(sentences), starts, length or count / 10)
+
+
+def shown(*subtitles: str, **fields: object) -> Scene:
+    return Scene.model_validate(scene("body1", subtitles=list(subtitles)) | fields)
 
 
 def test_every_category_has_enough_backgrounds() -> None:
@@ -58,7 +64,7 @@ def test_cue_positions(lines: list[str], sentences: list[str], words: list[str])
 
 def test_subtitles_follow_speech_and_scenes() -> None:
     speeches = [voice("가나다 라마.", "바사."), voice("아자.")]
-    text = subtitle_file([["하나", "{둘}"], ["셋"]], speeches, [60, 30], 1.0)
+    text = subtitle_file([shown("하나", "{둘}"), shown("셋")], speeches, [60, 30], 1.0)
     lines = [line for line in text.splitlines() if line.startswith("Dialogue")]
     times = [line.split(",")[1:3] for line in lines]
     assert times == [
@@ -71,6 +77,13 @@ def test_subtitles_follow_speech_and_scenes() -> None:
     ]
     assert r"\t(800,801,\c&HFFFFFF&)" in lines[0]  # 다음 줄이 나오면 흰색이 된다
     assert lines[1].endswith("}(둘)")  # 자막의 중괄호를 명령으로 읽지 않는다
+
+
+def test_chart_stays_for_its_scene() -> None:
+    scenes = [shown("하나"), shown("둘", chart=chart_dict())]
+    text = subtitle_file(scenes, [voice("가나.")] * 2, [60, 90], 1.0)
+    title = next(line for line in text.splitlines() if line.endswith("}엔비디아 하락률"))
+    assert title.split(",")[1:3] == ["0:00:02.00", "0:00:05.00"]
 
 
 def test_fit_tempo() -> None:
@@ -92,7 +105,8 @@ def test_render_makes_vertical_mp4(tmp_path: Path) -> None:
     target = tmp_path / "videos" / "a.mp4"
 
     images = pick_backgrounds("경제", 2)
-    video.render([["하나"], ["둘"]], speeches, images, target, folder=tmp_path)
+    scenes = [shown("하나"), shown("둘", chart=chart_dict())]
+    video.render(scenes, speeches, images, target, folder=tmp_path)
 
     entries = "stream=codec_name,width,height,pix_fmt,color_range,color_space:format=duration"
     probe = ["ffprobe", "-v", "error", "-show_entries", entries, "-of", "csv=p=0", str(target)]
