@@ -23,7 +23,7 @@ KST = ZoneInfo("Asia/Seoul")
 NOTION_DATA_SOURCE_ID = "43390311-9f3b-81b4-a8d0-000b45941a30"
 
 # 나레이션에 쓰는 ElevenLabs 음성 (docs/SPEC.md 9. 결정 기록). 비밀 값이 아니다.
-ELEVENLABS_VOICE_ID = "zm5lnXI1GNd186rhQ5mW"
+ELEVENLABS_VOICE_ID = "5I7B1di44aCL15NkP0jn"
 
 
 class Settings(BaseSettings):
