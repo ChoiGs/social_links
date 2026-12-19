@@ -17,6 +17,7 @@ import httpx
 
 from social_links.config import OUTPUT_DIR
 from social_links.notion import NotionPage
+from social_links.video import light_copy
 
 API_URL = "https://graph.facebook.com/v27.0"
 UPLOAD_URL = "https://rupload.facebook.com/ig-api-upload/v27.0"
@@ -56,7 +57,7 @@ def publish_reel(
     saved = json.loads(record.read_text(encoding="utf-8")) if record.exists() else {}
     if "url" in saved:
         return "Instagram", saved["url"]
-    content, text = video.read_bytes(), caption(page)
+    content, text = light_copy(video).read_bytes(), caption(page)
     version = hashlib.sha256(content + text.encode()).hexdigest()
     container = saved.get("container")
     if container is None or _must_resend(http, token, saved, version, record):

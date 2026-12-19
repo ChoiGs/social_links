@@ -109,6 +109,37 @@ def render(
     os.replace(folder / "video.mp4", target)  # 다 만든 뒤에 옮겨 반쯤 만든 파일을 남기지 않는다
 
 
+def light_copy(video: Path) -> Path:
+    """Instagram에 올릴 720×1280 사본을 원본 옆에 만들어 돌려준다. 있으면 그대로 쓴다.
+
+    Instagram 파일 서버는 영상을 받은 뒤 약 30초 안에 처리하지 못하면 거절하는데, 처리 시간이 해상도와
+    길이에 비례해 55초짜리 1080×1920은 29~33초, 720×1280은 22초쯤 걸렸다 (docs/SPEC.md 9. 결정 기록).
+    """
+    target = video.with_name(f"{video.stem}-instagram.mp4")
+    if target.exists():
+        return target
+    part = video.with_name(f"{video.stem}-instagram-part.mp4")
+    command = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-y",
+        "-i",
+        str(video),
+        "-vf",
+        "scale=720:1280:flags=lanczos",
+    ]
+    command += ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-c:a", "copy"]
+    command += ["-movflags", "+faststart", "-use_editlist", "0", str(part)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=900, check=False)
+    if result.returncode:
+        raise VideoError(
+            f"Instagram에 올릴 사본을 만들지 못했습니다: {result.stderr.strip()[-1000:]}"
+        )
+    os.replace(part, target)
+    return target
+
+
 def _filter_graph(frames: Sequence[int], tempo: float, charted: Sequence[bool]) -> str:
     count = len(frames)
     graph: list[str] = []

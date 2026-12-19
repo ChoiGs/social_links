@@ -102,10 +102,11 @@ def record(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def publish(record: Path, tmp_path: Path) -> Publish:
-    """3바이트짜리 영상을 게시한다."""
+def publish(record: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Publish:
+    """3바이트짜리 영상을 게시한다. 가벼운 사본은 test_video.py에서 확인한다."""
     video = tmp_path / "video.mp4"
     video.write_bytes(b"mp4")
+    monkeypatch.setattr(instagram, "light_copy", lambda path: path)
     return lambda fake: publish_reel(PAGE, video, http=fake.http, token="token", account="ig-1")
 
 
